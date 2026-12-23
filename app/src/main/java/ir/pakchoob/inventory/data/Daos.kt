@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface InventoryDao {
-    // --- Companies ---
     @Query("SELECT * FROM companies ORDER BY companyCode ASC")
     fun observeCompanies(): Flow<List<CompanyEntity>>
 
@@ -33,7 +32,6 @@ interface InventoryDao {
     """)
     suspend fun countCompanyLinkedData(companyCode: String): Int
 
-    // --- Users ---
     @Query("SELECT * FROM users ORDER BY id ASC")
     fun observeUsers(): Flow<List<UserEntity>>
 
@@ -55,7 +53,6 @@ interface InventoryDao {
     @Query("SELECT COUNT(*) FROM users WHERE isAdmin = 1")
     suspend fun countAdmins(): Int
 
-    // --- Inventory Sessions ---
     @Query("SELECT * FROM inventory_sessions WHERE companyCode = :companyCode ORDER BY isActive DESC, id DESC")
     fun observeSessions(companyCode: String): Flow<List<InventorySessionEntity>>
 
@@ -74,7 +71,6 @@ interface InventoryDao {
     @Delete
     suspend fun deleteSession(session: InventorySessionEntity)
 
-    // --- Allowed Locations ---
     @Query("SELECT * FROM allowed_locations WHERE companyCode = :companyCode AND isActive = 1 ORDER BY warehouseCode ASC, locationCode ASC")
     fun observeLocations(companyCode: String): Flow<List<AllowedLocationEntity>>
 
@@ -90,30 +86,41 @@ interface InventoryDao {
     @Delete
     suspend fun deleteLocation(location: AllowedLocationEntity)
 
-    // --- Master Items ---
-    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapNormalizedCode ASC")
+    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapNormalizedCode ASC, valuationType ASC, batchNo ASC")
     fun observeMasterItems(companyCode: String): Flow<List<MasterItemEntity>>
 
-    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapNormalizedCode ASC")
+    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapNormalizedCode ASC, valuationType ASC, batchNo ASC")
     suspend fun getMasterItemsOnce(companyCode: String): List<MasterItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMasterItems(items: List<MasterItemEntity>)
 
-    @Query("UPDATE master_items SET warehouseCode = :newWh, defaultBinLocation = :newBin, locationMissing = 0 WHERE companyCode = :companyCode AND sapMaterialCode = :sapCode")
-    suspend fun updateMasterLocation(companyCode: String, sapCode: String, newWh: String, newBin: String)
+    @Query("""
+        UPDATE master_items
+        SET warehouseCode = :newWh, defaultBinLocation = :newBin, locationMissing = 0
+        WHERE companyCode = :companyCode
+          AND sapMaterialCode = :sapCode
+          AND valuationType = :valuationType
+          AND batchNo = :batchNo
+    """)
+    suspend fun updateMasterLocation(
+        companyCode: String,
+        sapCode: String,
+        valuationType: String,
+        batchNo: String,
+        newWh: String,
+        newBin: String
+    )
 
-    // --- Session Stocks (Blind Qty per Inventory Session) ---
-    @Query("SELECT * FROM session_stocks WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY sapMaterialCode ASC")
+    @Query("SELECT * FROM session_stocks WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY sapMaterialCode ASC, valuationType ASC, batchNo ASC")
     fun observeSessionStocks(companyCode: String, sessionNo: String): Flow<List<SessionStockEntity>>
 
-    @Query("SELECT * FROM session_stocks WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY sapMaterialCode ASC")
+    @Query("SELECT * FROM session_stocks WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY sapMaterialCode ASC, valuationType ASC, batchNo ASC")
     suspend fun getSessionStocksOnce(companyCode: String, sessionNo: String): List<SessionStockEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSessionStocks(stocks: List<SessionStockEntity>)
 
-    // --- Count Logs ---
     @Query("SELECT * FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY id DESC")
     fun observeCountLogs(companyCode: String, sessionNo: String): Flow<List<CountLogEntity>>
 
@@ -123,13 +130,28 @@ interface InventoryDao {
     @Query("SELECT * FROM count_logs WHERE companyCode = :companyCode ORDER BY sessionNo ASC, id ASC")
     suspend fun getAllCompanyCountLogsOnce(companyCode: String): List<CountLogEntity>
 
+    @Query("""
+        SELECT COUNT(*) FROM count_logs
+        WHERE companyCode = :companyCode
+          AND sessionNo = :sessionNo
+          AND sapMaterialCode = :sapCode
+          AND valuationType = :valuationType
+          AND batchNo = :batchNo
+    """)
+    suspend fun countExistingVariantLogs(
+        companyCode: String,
+        sessionNo: String,
+        sapCode: String,
+        valuationType: String,
+        batchNo: String
+    ): Int
+
     @Insert
     suspend fun insertCountLog(log: CountLogEntity): Long
 
     @Delete
     suspend fun deleteCountLog(log: CountLogEntity)
 
-    // --- Admin Resets ---
     @Query("DELETE FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo")
     suspend fun resetSessionCountLogs(companyCode: String, sessionNo: String)
 

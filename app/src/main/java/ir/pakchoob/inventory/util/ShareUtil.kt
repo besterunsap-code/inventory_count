@@ -14,7 +14,6 @@ object ShareUtil {
         writer: (FileOutputStream) -> Unit
     ) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        // Keep cache clean
         exportDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(10)?.forEach { it.delete() }
 
         val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")

@@ -7,11 +7,19 @@ import java.net.NetworkInterface
 import java.security.MessageDigest
 
 class AppPrefs(private val context: Context) {
-    private val prefs = context.getSharedPreferences("pakchoob_prefs_v3", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("pakchoob_prefs_v4_1", Context.MODE_PRIVATE)
 
     var customDeviceMac: String
         get() = prefs.getString("custom_device_mac", "") ?: ""
         set(value) = prefs.edit().putString("custom_device_mac", value.trim()).apply()
+
+    var isDarkMode: Boolean
+        get() = prefs.getBoolean("is_dark_mode", false)
+        set(value) = prefs.edit().putBoolean("is_dark_mode", value).apply()
+
+    var abnormalQtyThreshold: Double
+        get() = prefs.getFloat("abnormal_qty_threshold", 1000f).toDouble()
+        set(value) = prefs.edit().putFloat("abnormal_qty_threshold", value.toFloat().coerceAtLeast(1f)).apply()
 
     @SuppressLint("HardwareIds")
     fun getDeviceUid(): String {

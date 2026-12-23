@@ -37,10 +37,78 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
+fun AboutVersionDialog(onDismiss: () -> Unit) {
+    val p = LocalAppPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.card,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White)
+                        .border(1.dp, p.border, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_pakchoob_logo),
+                        contentDescription = null,
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
+                Column {
+                    Text("درباره نرم‌افزار", fontWeight = FontWeight.Bold, color = p.primary, fontSize = 16.sp)
+                    Text(AppVersionInfo.ORGANIZATION, fontSize = 12.sp, color = p.wood)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Card(colors = CardDefaults.cardColors(containerColor = p.sand), shape = RoundedCornerShape(10.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "نسخه برنامه: v${AppVersionInfo.VERSION_NAME} (Build ${AppVersionInfo.BUILD_NUMBER})",
+                            fontWeight = FontWeight.Bold,
+                            color = p.primary,
+                            fontSize = 13.sp
+                        )
+                        HorizontalDivider(color = p.border)
+                        Text("توسعه‌دهندگان:", fontSize = 11.sp, color = p.textMuted)
+                        Text(
+                            text = AppVersionInfo.DEVELOPERS,
+                            fontWeight = FontWeight.Bold,
+                            color = p.textPrimary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Text(
+                    text = "سامانه انبارگردانی آفلاین، چندشرکتی و یکپارچه با SAP (پشتیبانی از Batch / Split Valuation، بارکدخوان آفلاین، حالت قفسه‌به‌قفسه، ثبت کالای دستی، ادغام چند دستگاه و حالت شب).",
+                    fontSize = 12.sp,
+                    color = p.textSecondary
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+            ) { Text("بستن") }
+        }
+    )
+}
+
+@Composable
 fun LoginScreen(
     dao: InventoryDao,
+    isDarkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
+    onShowAbout: () -> Unit,
     onLoginSuccess: (UserEntity) -> Unit
 ) {
+    val p = LocalAppPalette.current
     val scope = rememberCoroutineScope()
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -50,14 +118,33 @@ fun LoginScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(PakChoobCream)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
+            .background(p.canvas)
+            .padding(20.dp)
     ) {
+        // Top-left/right utility bar on Login screen (Dark Mode + Version button)
+        Row(
+            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onShowAbout) {
+                Icon(Icons.Default.Info, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("نسخه ${AppVersionInfo.VERSION_NAME}", color = p.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+            IconButton(onClick = onToggleDarkMode) {
+                Icon(
+                    imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                    contentDescription = "تغییر تم",
+                    tint = p.primary
+                )
+            }
+        }
+
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
+            colors = CardDefaults.cardColors(containerColor = p.card),
             elevation = CardDefaults.cardElevation(4.dp)
         ) {
             Column(
@@ -67,13 +154,12 @@ fun LoginScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
-                // Official Pak Choob PC Logo Badge
                 Box(
                     modifier = Modifier
                         .size(84.dp)
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color.White)
-                        .border(2.dp, PakChoobSoft, RoundedCornerShape(20.dp)),
+                        .border(2.dp, p.border, RoundedCornerShape(20.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -86,30 +172,28 @@ fun LoginScreen(
                 Text(
                     text = "اپلیکیشن انبارگردانی",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = PakChoobGreen
+                    color = p.primary
                 )
                 Text(
-                    text = "گروه صنعتی پاک چوب",
+                    text = AppVersionInfo.ORGANIZATION,
                     style = MaterialTheme.typography.titleMedium,
-                    color = PakChoobTeal,
+                    color = p.wood,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "نسخه ۳.۰ • آفلاین، چندشرکتی و قفسه‌به‌قفسه",
+                    text = "نسخه ${AppVersionInfo.VERSION_NAME} • آفلاین، چندشرکتی و SAP Batch/Valuation",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
+                    color = p.textMuted,
+                    textAlign = TextAlign.Center
                 )
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = Color(0xFFE2E8F0))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = p.divider)
 
                 OutlinedTextField(
                     value = username,
-                    onValueChange = {
-                        username = it
-                        errorMsg = ""
-                    },
+                    onValueChange = { username = it; errorMsg = "" },
                     label = { Text("نام کاربری (User)") },
-                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = PakChoobTeal) },
+                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = p.primary) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -117,12 +201,9 @@ fun LoginScreen(
 
                 OutlinedTextField(
                     value = password,
-                    onValueChange = {
-                        password = it
-                        errorMsg = ""
-                    },
+                    onValueChange = { password = it; errorMsg = "" },
                     label = { Text("رمز عبور (Password)") },
-                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = PakChoobTeal) },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = p.primary) },
                     trailingIcon = {
                         IconButton(onClick = { passwordVisible = !passwordVisible }) {
                             Icon(
@@ -141,12 +222,12 @@ fun LoginScreen(
                 if (errorMsg.isNotBlank()) {
                     Text(
                         text = errorMsg,
-                        color = ConflictRed,
+                        color = p.conflictRed,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(ConflictRedBg)
+                            .background(p.conflictRedBg)
                             .padding(10.dp),
                         textAlign = TextAlign.Center
                     )
@@ -155,25 +236,23 @@ fun LoginScreen(
                 Button(
                     onClick = {
                         val u = username.trim()
-                        val p = XlsxHelper.normalizePersianDigits(password.trim())
-                        if (u.isBlank() || p.isBlank()) {
+                        val pass = XlsxHelper.normalizePersianDigits(password.trim())
+                        if (u.isBlank() || pass.isBlank()) {
                             errorMsg = "لطفاً نام کاربری و رمز عبور را وارد کنید."
                             return@Button
                         }
                         scope.launch {
                             val user = withContext(Dispatchers.IO) { dao.findUserByUsername(u) }
-                            if (user != null && user.passwordHash == AppPrefs.sha256(p)) {
+                            if (user != null && user.passwordHash == AppPrefs.sha256(pass)) {
                                 onLoginSuccess(user)
                             } else {
                                 errorMsg = "نام کاربری یا رمز عبور اشتباه است."
                             }
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primary)
                 ) {
                     Text("ورود به سامانه", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
@@ -181,7 +260,7 @@ fun LoginScreen(
                 Text(
                     text = "نام کاربری پیش‌فرض مدیر: admin",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.Gray
+                    color = p.textMuted
                 )
             }
         }
@@ -193,9 +272,13 @@ fun SessionSelectorScreen(
     loggedInUser: UserEntity,
     companies: List<CompanyEntity>,
     dao: InventoryDao,
+    isDarkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
+    onShowAbout: () -> Unit,
     onSelectSession: (CompanyEntity, InventorySessionEntity, Int) -> Unit,
     onLogout: () -> Unit
 ) {
+    val p = LocalAppPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -211,20 +294,26 @@ fun SessionSelectorScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = PakChoobGreen,
+                    containerColor = p.headerBg,
                     titleContentColor = Color.White
                 ),
                 title = {
                     Column {
-                        Text("انتخاب شرکت و شماره انبارگردانی", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("انتخاب شرکت و شماره انبارگردانی", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
                             text = "کاربر: ${loggedInUser.fullName} (${loggedInUser.username})",
                             fontSize = 11.sp,
-                            color = Color(0xFFD7F2EC)
+                            color = p.headerSubText
                         )
                     }
                 },
                 actions = {
+                    IconButton(onClick = onToggleDarkMode) {
+                        Icon(if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode, contentDescription = "تم", tint = Color.White)
+                    }
+                    IconButton(onClick = onShowAbout) {
+                        Icon(Icons.Default.Info, contentDescription = "نسخه", tint = Color.White)
+                    }
                     IconButton(onClick = onLogout) {
                         Icon(Icons.Default.Logout, contentDescription = "خروج", tint = Color.White)
                     }
@@ -235,24 +324,24 @@ fun SessionSelectorScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(PakChoobCream)
+                .background(p.canvas)
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = PakChoobSoft),
+                colors = CardDefaults.cardColors(containerColor = p.sand),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("دسترسی‌های شما:", fontWeight = FontWeight.Bold, color = PakChoobGreen, fontSize = 12.sp)
-                    Text(loggedInUser.permissionsSummary(), fontSize = 12.sp, color = PakChoobWood)
+                    Text("دسترسی‌های شما:", fontWeight = FontWeight.Bold, color = p.primary, fontSize = 12.sp)
+                    Text(loggedInUser.permissionsSummary(), fontSize = 12.sp, color = p.wood)
                 }
             }
 
-            Text("۱. انتخاب شرکت:", fontWeight = FontWeight.Bold, color = PakChoobGreen, fontSize = 15.sp)
+            Text("۱. انتخاب شرکت:", fontWeight = FontWeight.Bold, color = p.primary, fontSize = 15.sp)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 companies.forEach { comp ->
                     val isSelected = comp.companyCode == selectedCompany?.companyCode
@@ -262,30 +351,26 @@ fun SessionSelectorScreen(
                             .clickable { selectedCompanyCode = comp.companyCode }
                             .border(
                                 width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) PakChoobTeal else Color(0xFFE2E8F0),
+                                color = if (isSelected) p.primary else p.border,
                                 shape = RoundedCornerShape(12.dp)
                             ),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (isSelected) PakChoobSoft else Color.White)
+                        colors = CardDefaults.cardColors(containerColor = if (isSelected) p.okGreenBg else p.card)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Business, contentDescription = null, tint = PakChoobTeal)
+                                Icon(Icons.Default.Business, contentDescription = null, tint = p.primary)
                                 Spacer(Modifier.width(10.dp))
                                 Column {
-                                    Text(comp.name, fontWeight = FontWeight.Bold)
-                                    Text("کد شرکت: ${comp.companyCode}", fontSize = 12.sp, color = Color.DarkGray)
+                                    Text(comp.name, fontWeight = FontWeight.Bold, color = p.textPrimary)
+                                    Text("کد شرکت: ${comp.companyCode}", fontSize = 12.sp, color = p.textSecondary)
                                 }
                             }
-                            if (isSelected) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PakChoobTeal)
-                            }
+                            if (isSelected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = p.okGreen)
                         }
                     }
                 }
@@ -296,19 +381,14 @@ fun SessionSelectorScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("۲. انتخاب شماره سند انبارگردانی:", fontWeight = FontWeight.Bold, color = PakChoobGreen, fontSize = 15.sp)
+                Text("۲. انتخاب شماره سند انبارگردانی:", fontWeight = FontWeight.Bold, color = p.primary, fontSize = 15.sp)
                 if (loggedInUser.isAdmin && selectedCompany != null) {
-                    TextButton(onClick = { showQuickAddSession = true }) {
-                        Text("+ شماره جدید")
-                    }
+                    TextButton(onClick = { showQuickAddSession = true }) { Text("+ شماره جدید") }
                 }
             }
 
             if (sessions.isEmpty()) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Card(colors = CardDefaults.cardColors(containerColor = p.card), modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(20.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -316,16 +396,14 @@ fun SessionSelectorScreen(
                     ) {
                         Text(
                             text = "هیچ شماره انبارگردانی برای شرکت ${selectedCompany?.companyCode ?: ""} ثبت نشده است.",
-                            color = Color.Gray,
+                            color = p.textMuted,
                             textAlign = TextAlign.Center
                         )
                         if (loggedInUser.isAdmin && selectedCompany != null) {
                             Button(
                                 onClick = { showQuickAddSession = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
-                            ) {
-                                Text("ایجاد اولین شماره انبارگردانی")
-                            }
+                                colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                            ) { Text("ایجاد اولین شماره انبارگردانی") }
                         }
                     }
                 }
@@ -342,44 +420,35 @@ fun SessionSelectorScreen(
                                     }
                                 },
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            colors = CardDefaults.cardColors(containerColor = p.card),
                             elevation = CardDefaults.cardElevation(2.dp)
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = "سند: ${sess.sessionNo}",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp,
-                                            color = PakChoobGreen
-                                        )
+                                        Text("سند: ${sess.sessionNo}", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = p.primary)
                                         Text(
                                             text = if (sess.isActive) "فعال" else "غیرفعال (فقط دانلود)",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (sess.isActive) OkGreen else ConflictRed,
+                                            color = if (sess.isActive) p.okGreen else p.conflictRed,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(if (sess.isActive) OkGreenBg else ConflictRedBg)
+                                                .background(if (sess.isActive) p.okGreenBg else p.conflictRedBg)
                                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }
-                                    Text("تاریخ انبارگردانی: ${sess.sessionDate}", fontSize = 12.sp, color = Color.DarkGray)
-                                    if (sess.title.isNotBlank()) {
-                                        Text(sess.title, fontSize = 12.sp, color = Color.Gray)
-                                    }
+                                    Text("تاریخ انبارگردانی: ${sess.sessionDate}", fontSize = 12.sp, color = p.textSecondary)
+                                    if (sess.title.isNotBlank()) Text(sess.title, fontSize = 12.sp, color = p.textMuted)
                                 }
                                 Icon(
                                     imageVector = if (sess.isActive) Icons.Default.ArrowForward else Icons.Default.Download,
                                     contentDescription = null,
-                                    tint = if (sess.isActive) PakChoobTeal else PakChoobWood
+                                    tint = if (sess.isActive) p.primary else p.wood
                                 )
                             }
                         }
@@ -409,6 +478,7 @@ fun SessionSelectorScreen(
 
         AlertDialog(
             onDismissRequest = { showQuickAddSession = false },
+            containerColor = p.card,
             title = { Text("ایجاد شماره انبارگردانی جدید") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -442,7 +512,7 @@ fun SessionSelectorScreen(
                         }
                         showQuickAddSession = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primary)
                 ) { Text("ذخیره") }
             },
             dismissButton = { TextButton(onClick = { showQuickAddSession = false }) { Text("انصراف") } }

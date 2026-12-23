@@ -1,5 +1,6 @@
 package ir.pakchoob.inventory.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -17,12 +19,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ir.pakchoob.inventory.data.*
 import ir.pakchoob.inventory.util.AppPrefs
+import ir.pakchoob.inventory.util.InventoryEngine
 
 @Composable
 fun ReportScreen(
@@ -36,43 +42,38 @@ fun ReportScreen(
     countLogs: List<CountLogEntity>,
     onExportExcel: () -> Unit,
     onShareExcel: () -> Unit,
+    onMergeMultiDevice: () -> Unit,
     onDeleteLog: (CountLogEntity) -> Unit,
-    onJumpToCountItem: (String) -> Unit
+    onJumpToCountVariant: (MaterialVariantKey) -> Unit
 ) {
+    val p = LocalAppPalette.current
+    val context = LocalContext.current
     val canExport = activeUser.canExportExcel || activeUser.isAdmin
     val canCount = activeSession.isActive && (activeUser.canCount || activeUser.isAdmin)
+    val canDeleteRow = activeSession.isActive && (activeUser.isAdmin || activeUser.canCount)
 
-    var subView by remember { mutableIntStateOf(0) } // 0 = Counted Logs, 1 = Uncounted Review
+    var subView by remember { mutableIntStateOf(0) }
     var selectedWarehouseFilter by remember { mutableStateOf("ALL") }
 
-    val masterMap = remember(masterItems) { masterItems.associateBy { it.sapMaterialCode } }
-    val expectedSaps = remember(sessionStocks, masterItems) {
-        if (sessionStocks.isNotEmpty()) sessionStocks.map { it.sapMaterialCode }.distinct()
-        else masterItems.map { it.sapMaterialCode }.distinct()
+    // Mandatory per-row Delete PIN state (ALWAYS asks for PIN 125 for EVERY row!)
+    var logPendingDelete by remember { mutableStateOf<CountLogEntity?>(null) }
+
+    val countableCatalog = remember(masterItems, sessionStocks) {
+        InventoryEngine.buildCountableItems(masterItems, sessionStocks)
     }
-    val countedSaps = remember(countLogs) { countLogs.map { it.sapMaterialCode }.toSet() }
-    val recountSaps = remember(countLogs) {
-        countLogs.groupingBy { it.sapMaterialCode }.eachCount().filterValues { it > 1 }.keys
+    val expectedItems = remember(countableCatalog, sessionStocks) {
+        if (sessionStocks.isNotEmpty()) countableCatalog.filter { it.inCurrentSession }
+        else countableCatalog
     }
-    val uncountedList = remember(expectedSaps, countedSaps, masterMap, sessionStocks) {
-        val stockMap = sessionStocks.associateBy { it.sapMaterialCode }
-        expectedSaps
-            .filter { it !in countedSaps }
-            .map { sap ->
-                val m = masterMap[sap]
-                val s = stockMap[sap]
-                UncountedItemUi(
-                    sapMaterialCode = sap,
-                    sapDisplay = AppPrefs.stripLeadingZeros(sap),
-                    legacyCode = m?.legacyCode.orEmpty(),
-                    description = m?.description.orEmpty().ifBlank { "کالای سند (در مستر تعریف نشده)" },
-                    uom = s?.uom?.ifBlank { m?.uom.orEmpty() } ?: m?.uom.orEmpty(),
-                    warehouseCode = s?.warehouseCode?.ifBlank { m?.warehouseCode.orEmpty() } ?: m?.warehouseCode.orEmpty(),
-                    binLocation = s?.binLocation?.ifBlank { m?.defaultBinLocation.orEmpty() } ?: m?.defaultBinLocation.orEmpty(),
-                    hasMaster = m != null
-                )
-            }
-            .sortedWith(compareBy({ it.warehouseCode }, { it.binLocation }, { it.sapDisplay }))
+
+    val countedKeys = remember(countLogs) { countLogs.map { it.variantKey() }.toSet() }
+    val recountKeys = remember(countLogs) {
+        countLogs.groupingBy { it.variantKey() }.eachCount().filterValues { it > 1 }.keys
+    }
+    val uncountedList = remember(expectedItems, countedKeys) {
+        expectedItems
+            .filter { it.variantKey() !in countedKeys }
+            .sortedWith(compareBy({ it.warehouseCode }, { it.defaultBinLocation }, { it.sapNormalizedCode }, { it.valuationType }))
     }
 
     val uncountedWarehouses = remember(uncountedList) {
@@ -83,7 +84,7 @@ fun ReportScreen(
         else uncountedList.filter { it.warehouseCode.ifBlank { "نامشخص" } == selectedWarehouseFilter }
     }
 
-    val locChangedCount = remember(countLogs) { countLogs.count { it.locationChanged } }
+    val manualCount = remember(countLogs) { countLogs.count { it.isManualItem } }
     val damagedOrScrapCount = remember(countLogs) {
         countLogs.count { it.conditionStatus == ItemConditions.DAMAGED || it.conditionStatus == ItemConditions.SCRAP }
     }
@@ -91,236 +92,211 @@ fun ReportScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(PakChoobCream)
+            .background(p.canvas)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Session Overview Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = PakChoobSoft),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Card(colors = CardDefaults.cardColors(containerColor = p.sand), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "سند: ${activeSession.sessionNo} (${activeSession.sessionDate})",
-                        fontWeight = FontWeight.Bold,
-                        color = PakChoobGreen,
-                        fontSize = 14.sp
-                    )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("سند: ${activeSession.sessionNo} (${activeSession.sessionDate})", fontWeight = FontWeight.Bold, color = p.primary, fontSize = 14.sp)
                     Text(
                         text = if (activeSession.isActive) "فعال" else "غیرفعال",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (activeSession.isActive) OkGreen else ConflictRed,
+                        color = if (activeSession.isActive) p.okGreen else p.conflictRed,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (activeSession.isActive) OkGreenBg else ConflictRedBg)
+                            .background(if (activeSession.isActive) p.okGreenBg else p.conflictRedBg)
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
-                Text("شرکت: $companyCode  |  دستگاه: $deviceMac  |  UID: ${deviceUid.takeLast(8)}", fontSize = 11.sp, color = Color.DarkGray)
+                Text("شرکت: $companyCode  |  دستگاه: $deviceMac  |  UID: ${deviceUid.takeLast(8)}", fontSize = 11.sp, color = p.textSecondary)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    StatBadge("اقلام سند", expectedSaps.size.toString(), Color.White, PakChoobGreen)
-                    StatBadge("شمارش‌شده", countedSaps.size.toString(), OkGreenBg, OkGreen)
-                    StatBadge("تکراری 🟠", recountSaps.size.toString(), RecountOrangeBg, RecountOrange)
-                    StatBadge("مانده 🔵", uncountedList.size.toString(), UncountedBlueBg, UncountedBlue)
+                    StatBadge("اقلام سند", expectedItems.size.toString(), p.card, p.primary)
+                    StatBadge("شمارش‌شده", countedKeys.size.toString(), p.okGreenBg, p.okGreen)
+                    StatBadge("تکراری 🟠", recountKeys.size.toString(), p.recountOrangeBg, p.recountOrange)
+                    StatBadge("مانده 🔵", uncountedList.size.toString(), p.uncountedBlueBg, p.uncountedBlue)
                 }
                 Text(
-                    text = "اصلاح محل: $locChangedCount | آسیب‌دیده/ضایعات: $damagedOrScrapCount | کل ثبت‌ها: ${countLogs.size}",
+                    text = "ثبت دستی: $manualCount 🟣 | آسیب‌دیده/ضایعات: $damagedOrScrapCount | کل ثبت‌ها: ${countLogs.size}",
                     fontSize = 11.sp,
-                    color = Color.DarkGray
+                    color = p.textSecondary
                 )
             }
         }
 
-        // V3 Export & Direct Share Row
         if (canExport) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onExportExcel,
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).height(44.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobGreen),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primary),
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("ذخیره اکسل (.xlsx)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("ذخیره اکسل", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Button(
                     onClick = onShareExcel,
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).height(44.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primaryAccent),
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("اشتراک‌گذاری مستقیم", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("اشتراک‌گذاری", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
+            }
+
+            OutlinedButton(
+                onClick = onMergeMultiDevice,
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.MergeType, contentDescription = null, tint = p.wood, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("ادغام فایل‌های اکسل چند گوشی (تجمیع نهایی سند)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = p.wood)
             }
         } else {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ConflictRedBg)
-                    .padding(10.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.conflictRedBg).padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = ConflictRed, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Lock, contentDescription = null, tint = p.conflictRed, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("کاربر فعلی مجوز دانلود یا اشتراک‌گذاری اکسل ندارد.", color = ConflictRed, fontSize = 12.sp)
+                Text("کاربر فعلی مجوز دانلود یا اشتراک‌گذاری اکسل ندارد.", color = p.conflictRed, fontSize = 12.sp)
             }
         }
 
-        // V3 View Switcher: Counted Logs vs Uncounted (Missed) Review
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White)
-                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                .background(p.card)
+                .border(1.dp, p.border, RoundedCornerShape(12.dp))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            SubTogglePill(
-                label = "ثبت‌شده‌ها (${countLogs.size})",
-                selected = subView == 0,
-                modifier = Modifier.weight(1f)
-            ) { subView = 0 }
-            SubTogglePill(
-                label = "جاافتاده‌ها (${uncountedList.size}) 🔵",
-                selected = subView == 1,
-                modifier = Modifier.weight(1f)
-            ) { subView = 1 }
+            SubTogglePill("ثبت‌شده‌ها (${countLogs.size})", subView == 0, Modifier.weight(1f)) { subView = 0 }
+            SubTogglePill("جاافتاده‌ها (${uncountedList.size}) 🔵", subView == 1, Modifier.weight(1f)) { subView = 1 }
         }
 
         if (subView == 0) {
             Text(
-                text = "رنگ‌ها در اکسل: 🟢 عادی | 🟠 شمارش مجدد | 🔵 شمارش‌نشده | 🔴 تداخل کد قدیم (+ شیت خلاصه Summary)",
+                text = "حذف هر ردیف نیازمند وارد کردن رمز حذف است | رنگ اکسل: 🟢 عادی | 🟠 تکراری | 🔵 جاافتاده | 🟣 دستی | 🔴 تداخل",
                 fontSize = 10.sp,
-                color = Color.DarkGray
+                color = p.textMuted
             )
             if (countLogs.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("هنوز شمارشی برای سند ${activeSession.sessionNo} ثبت نشده است.", color = Color.Gray)
+                    Text("هنوز شمارشی برای سند ${activeSession.sessionNo} ثبت نشده است.", color = p.textMuted)
                 }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                     items(countLogs, key = { it.id }) { log ->
-                        val isRecount = log.sapMaterialCode in recountSaps
+                        val isRecount = log.variantKey() in recountKeys
                         val bg = when {
-                            log.legacyConflictFlag -> ConflictRedBg
-                            isRecount -> RecountOrangeBg
-                            else -> Color.White
+                            log.isManualItem -> p.manualPurpleBg
+                            log.legacyConflictFlag -> p.conflictRedBg
+                            isRecount -> p.recountOrangeBg
+                            else -> p.card
                         }
                         Card(colors = CardDefaults.cardColors(containerColor = bg), shape = RoundedCornerShape(10.dp), elevation = CardDefaults.cardElevation(1.dp)) {
-                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "SAP: ${AppPrefs.stripLeadingZeros(log.sapMaterialCode)} | قدیم: ${log.legacyCode.ifBlank { "-" }}",
+                                        text = "SAP: ${AppPrefs.stripLeadingZeros(log.sapMaterialCode)}${if (log.valuationType.isNotBlank()) " • ${log.valuationType}" else ""}",
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = PakChoobGreen
+                                        fontSize = 14.sp,
+                                        color = p.primary
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(
+                                            text = "شمارش ${log.countRoundNo}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.primaryAccent,
+                                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.card.copy(alpha = 0.8f)).padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                        if (log.isManualItem) Text("دستی 🟣", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = p.manualPurple)
                                         if (log.conditionStatus != ItemConditions.GOOD) {
-                                            val cBg = if (log.conditionStatus == ItemConditions.SCRAP) ConflictRedBg else WarnAmberBg
-                                            val cFg = if (log.conditionStatus == ItemConditions.SCRAP) ConflictRed else WarnAmber
-                                            Text(
-                                                text = ItemConditions.labelFa(log.conditionStatus),
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = cFg,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(cBg)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
+                                            val cFg = if (log.conditionStatus == ItemConditions.SCRAP) p.conflictRed else p.warnAmber
+                                            Text(ItemConditions.labelFa(log.conditionStatus), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = cFg)
                                         }
-                                        if (activeUser.isAdmin && activeSession.isActive) {
-                                            IconButton(onClick = { onDeleteLog(log) }, modifier = Modifier.size(26.dp)) {
-                                                Icon(Icons.Default.Delete, contentDescription = "حذف", tint = ConflictRed, modifier = Modifier.size(18.dp))
+                                        if (canDeleteRow) {
+                                            IconButton(
+                                                onClick = { logPendingDelete = log },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = "حذف با رمز", tint = p.conflictRed, modifier = Modifier.size(20.dp))
                                             }
                                         }
                                     }
                                 }
-                                Text(log.description, fontSize = 12.sp)
+                                // Larger Legacy Code
+                                if (log.legacyCode.isNotBlank()) {
+                                    Text(
+                                        text = "کد قدیم: ${log.legacyCode}",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.wood
+                                    )
+                                }
+                                Text(log.description, fontSize = 12.sp, color = p.textPrimary)
+                                if (log.batchNo.isNotBlank()) {
+                                    Text("Batch: ${log.batchNo}", fontSize = 11.sp, color = p.uncountedBlue, fontWeight = FontWeight.SemiBold)
+                                }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(
-                                        text = "تعداد: ${log.countedQty?.toString() ?: "فقط اصلاح محل"} ${log.uom}",
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = PakChoobGreen,
-                                        fontSize = 13.sp
+                                        text = "تعداد: ${log.countedQty?.let { InventoryEngine.formatQty(it) } ?: "فقط اصلاح محل"} ${log.uom}",
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.primary,
+                                        fontSize = 14.sp
                                     )
                                     Text(
                                         text = if (log.locationChanged) "${log.originalLocation} ← ${log.updatedWarehouse}/${log.updatedLocation}"
                                         else "${log.updatedWarehouse}/${log.updatedLocation}",
-                                        color = if (log.locationChanged) PakChoobWood else Color.DarkGray,
+                                        color = if (log.locationChanged) p.wood else p.textSecondary,
                                         fontSize = 11.sp
                                     )
                                 }
-                                if (log.note.isNotBlank()) {
-                                    Text("یادداشت: ${log.note}", fontSize = 11.sp, color = PakChoobWood)
-                                }
-                                Text("کاربر: ${log.operatorName} (${log.operatorUsername}) | ${log.countedAt}", fontSize = 10.sp, color = Color.Gray)
+                                if (log.note.isNotBlank()) Text("یادداشت: ${log.note}", fontSize = 11.sp, color = p.wood)
+                                Text("کاربر: ${log.operatorName} (${log.operatorUsername}) | ${log.countedAt}", fontSize = 10.sp, color = p.textMuted)
                             }
                         }
                     }
                 }
             }
         } else {
-            // V3 Uncounted Review View (Before Closing Session)
             if (uncountedWarehouses.size > 1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedWarehouseFilter == "ALL",
-                        onClick = { selectedWarehouseFilter = "ALL" },
-                        label = { Text("همه انبارها (${uncountedList.size})", fontSize = 11.sp) }
-                    )
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = selectedWarehouseFilter == "ALL", onClick = { selectedWarehouseFilter = "ALL" }, label = { Text("همه انبارها (${uncountedList.size})", fontSize = 11.sp) })
                     uncountedWarehouses.forEach { wh ->
-                        FilterChip(
-                            selected = selectedWarehouseFilter == wh,
-                            onClick = { selectedWarehouseFilter = wh },
-                            label = { Text("انبار $wh", fontSize = 11.sp) }
-                        )
+                        FilterChip(selected = selectedWarehouseFilter == wh, onClick = { selectedWarehouseFilter = wh }, label = { Text("انبار $wh", fontSize = 11.sp) })
                     }
                 }
             }
 
             if (filteredUncounted.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "عالی! هیچ کالای شمارش‌نشده‌ای باقی نمانده است ✅",
-                        color = OkGreen,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
+                    Text("عالی! هیچ کالای شمارش‌نشده‌ای باقی نمانده است ✅", color = p.okGreen, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    items(filteredUncounted, key = { it.sapMaterialCode }) { item ->
+                    items(filteredUncounted, key = { it.uniqueKey }) { item ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = canCount && item.hasMaster) {
-                                    onJumpToCountItem(item.sapMaterialCode)
-                                },
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                                .clickable(enabled = canCount) { onJumpToCountVariant(item.variantKey()) },
+                            colors = CardDefaults.cardColors(containerColor = p.card),
                             shape = RoundedCornerShape(10.dp),
                             elevation = CardDefaults.cardElevation(1.dp)
                         ) {
@@ -330,24 +306,34 @@ fun ReportScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("SAP: ${item.sapDisplay}${if (item.legacyCode.isNotBlank()) " | قدیم: ${item.legacyCode}" else ""}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = UncountedBlue)
-                                    Text(item.description, fontSize = 12.sp)
                                     Text(
-                                        text = "انبار: ${item.warehouseCode.ifBlank { "-" }} | قفسه: ${item.binLocation.ifBlank { "-" }} | واحد: ${item.uom}",
+                                        text = "SAP: ${item.sapNormalizedCode}${if (item.valuationType.isNotBlank()) " • ${item.valuationType}" else ""}${if (item.batchNo.isNotBlank()) " • ${item.batchNo}" else ""}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = p.uncountedBlue
+                                    )
+                                    if (item.legacyCode.isNotBlank()) {
+                                        Text(
+                                            text = "کد قدیم: ${item.legacyCode}",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.wood
+                                        )
+                                    }
+                                    Text(item.description, fontSize = 12.sp, color = p.textPrimary)
+                                    Text(
+                                        text = "انبار: ${item.warehouseCode.ifBlank { "-" }} | قفسه: ${item.defaultBinLocation.ifBlank { "-" }} | واحد: ${item.uom}",
                                         fontSize = 11.sp,
-                                        color = Color.DarkGray
+                                        color = p.textSecondary
                                     )
                                 }
-                                if (canCount && item.hasMaster) {
+                                if (canCount) {
                                     Text(
                                         text = "شمارش",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(PakChoobTeal)
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(p.primaryAccent).padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
                             }
@@ -357,32 +343,89 @@ fun ReportScreen(
             }
         }
     }
-}
 
-private data class UncountedItemUi(
-    val sapMaterialCode: String,
-    val sapDisplay: String,
-    val legacyCode: String,
-    val description: String,
-    val uom: String,
-    val warehouseCode: String,
-    val binLocation: String,
-    val hasMaster: Boolean
-)
+    // MANDATORY Per-Row Delete PIN Dialog (asks for PIN "125" on EVERY SINGLE deletion!)
+    if (logPendingDelete != null) {
+        val target = logPendingDelete!!
+        var pinInput by remember(target.id) { mutableStateOf("") }
+        var pinError by remember(target.id) { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { logPendingDelete = null },
+            containerColor = p.card,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = p.conflictRed)
+                    Text("تأیید حذف ردیف شمارش", color = p.conflictRed, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "کالا: ${target.description}\nSAP: ${AppPrefs.stripLeadingZeros(target.sapMaterialCode)}${if (target.valuationType.isNotBlank()) " (${target.valuationType})" else ""} | تعداد: ${target.countedQty?.let { InventoryEngine.formatQty(it) } ?: "-"} ${target.uom}",
+                        fontSize = 12.sp,
+                        color = p.textSecondary
+                    )
+                    Text(
+                        text = "برای جلوگیری از حذف تصادفی، به ازای حذف هر ردیف باید رمز حذف وارد شود:",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.textPrimary
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it; pinError = "" },
+                        label = { Text("رمز حذف ردیف") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError.isNotBlank()) {
+                        Text(
+                            text = pinError,
+                            color = p.conflictRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = p.conflictRed),
+                    onClick = {
+                        if (InventoryEngine.verifyDeleteRowPin(pinInput)) {
+                            onDeleteLog(target)
+                            logPendingDelete = null
+                            Toast.makeText(context, "ردیف شمارش حذف شد", Toast.LENGTH_SHORT).show()
+                        } else {
+                            pinError = "رمز حذف اشتباه است! ردیف حذف نشد."
+                        }
+                    }
+                ) { Text("تأیید و حذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { logPendingDelete = null }) { Text("انصراف") }
+            }
+        )
+    }
+}
 
 @Composable
 private fun SubTogglePill(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val p = LocalAppPalette.current
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) PakChoobTeal else Color.Transparent)
+            .background(if (selected) p.primary else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else PakChoobGreen,
+            color = if (selected) (if (p.isDark) Color(0xFF0A1F16) else Color.White) else p.primary,
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp
         )
@@ -392,10 +435,7 @@ private fun SubTogglePill(label: String, selected: Boolean, modifier: Modifier =
 @Composable
 private fun StatBadge(label: String, value: String, bg: Color, fg: Color) {
     Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(value, fontWeight = FontWeight.Bold, color = fg, fontSize = 15.sp)

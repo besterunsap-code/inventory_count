@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         SessionStockEntity::class,
         CountLogEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,7 +30,7 @@ abstract class AppDatabase : RoomDatabase() {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "pakchoob_inventory_v3.db"
+                    "pakchoob_inventory_v5.db"
                 )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()

@@ -29,6 +29,7 @@ import ir.pakchoob.inventory.R
 import ir.pakchoob.inventory.data.*
 import ir.pakchoob.inventory.util.AppPrefs
 import ir.pakchoob.inventory.util.JalaliDateUtil
+import ir.pakchoob.inventory.util.MultiDeviceMergeResult
 import ir.pakchoob.inventory.util.ShareUtil
 import ir.pakchoob.inventory.util.XlsxHelper
 import kotlinx.coroutines.Dispatchers
@@ -39,12 +40,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            val context = LocalContext.current
+            val prefs = remember { AppPrefs(context) }
+            var isDarkMode by remember { mutableStateOf(prefs.isDarkMode) }
+            val palette = if (isDarkMode) DarkAppPalette else LightAppPalette
+
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+                LocalAppPalette provides palette
+            ) {
                 MaterialTheme(
-                    colorScheme = PakChoobColorScheme,
+                    colorScheme = pakChoobColorScheme(isDarkMode),
                     typography = PakChoobTypography
                 ) {
-                    PakChoobRootApp()
+                    PakChoobRootApp(
+                        prefs = prefs,
+                        isDarkMode = isDarkMode,
+                        onSetDarkMode = { dark ->
+                            isDarkMode = dark
+                            prefs.isDarkMode = dark
+                        }
+                    )
                 }
             }
         }
@@ -52,11 +68,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun PakChoobRootApp() {
+fun PakChoobRootApp(
+    prefs: AppPrefs,
+    isDarkMode: Boolean,
+    onSetDarkMode: (Boolean) -> Unit
+) {
+    val p = LocalAppPalette.current
     val context = LocalContext.current
     val db = remember { AppDatabase.getInstance(context) }
     val dao = remember { db.dao() }
-    val prefs = remember { AppPrefs(context) }
     val scope = rememberCoroutineScope()
 
     val companies by dao.observeCompanies().collectAsState(initial = emptyList())
@@ -66,8 +86,12 @@ fun PakChoobRootApp() {
     var activeCompanyCode by remember { mutableStateOf<String?>(null) }
     var activeSessionId by remember { mutableStateOf<Long?>(null) }
     var activeTab by remember { mutableIntStateOf(0) }
-    var preselectedSapCode by remember { mutableStateOf<String?>(null) }
+    var preselectedVariantKey by remember { mutableStateOf<MaterialVariantKey?>(null) }
+    var abnormalThreshold by remember { mutableDoubleStateOf(prefs.abnormalQtyThreshold) }
+
+    var showAboutDialog by remember { mutableStateOf(false) }
     var uploadSummaryDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingMergeResult by remember { mutableStateOf<MultiDeviceMergeResult?>(null) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -104,9 +128,16 @@ fun PakChoobRootApp() {
 
     val loggedInUser = users.firstOrNull { it.id == loggedInUserId }
 
+    if (showAboutDialog) {
+        AboutVersionDialog(onDismiss = { showAboutDialog = false })
+    }
+
     if (loggedInUser == null) {
         LoginScreen(
             dao = dao,
+            isDarkMode = isDarkMode,
+            onToggleDarkMode = { onSetDarkMode(!isDarkMode) },
+            onShowAbout = { showAboutDialog = true },
             onLoginSuccess = { user ->
                 loggedInUserId = user.id
                 activeCompanyCode = null
@@ -125,6 +156,9 @@ fun PakChoobRootApp() {
             loggedInUser = loggedInUser,
             companies = companies,
             dao = dao,
+            isDarkMode = isDarkMode,
+            onToggleDarkMode = { onSetDarkMode(!isDarkMode) },
+            onShowAbout = { showAboutDialog = true },
             onSelectSession = { comp, sess, initialTab ->
                 activeCompanyCode = comp.companyCode
                 activeSessionId = sess.id
@@ -148,7 +182,7 @@ fun PakChoobRootApp() {
     val allowedLocations by dao.observeLocations(currentCompCode).collectAsState(initial = emptyList())
     val countLogs by dao.observeCountLogs(currentCompCode, activeSession.sessionNo).collectAsState(initial = emptyList())
 
-    // --- Excel Export / Backup / Share Launchers ---
+    // --- Single-Device Export, Backup & Multi-Device Merge Launchers ---
     val exportReconciliationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
@@ -174,9 +208,71 @@ fun PakChoobRootApp() {
                         }
                     }
                     uploadSummaryDialog = "خروجی اکسل آماده شد ✅" to
-                        "فایل تطبیق سند «${activeSession.sessionNo}» شرکت «$currentCompCode» (شامل شیت تطبیق رنگی، وضعیت کالا، یادداشت و شیت خلاصه Summary) با حفظ صفرهای ابتدایی کد SAP ذخیره شد."
+                        "فایل تطبیق سند «${activeSession.sessionNo}» (با Valuation/Batch، شماره نوبت، وضعیت کالا، یادداشت و شیت Summary) ذخیره شد."
                 } catch (e: Exception) {
                     uploadSummaryDialog = "خطا در ساخت خروجی اکسل" to (e.message ?: "خطای ناشناخته")
+                }
+            }
+        }
+    }
+
+    // Multi-Device File Picker (OpenMultipleDocuments!)
+    val pickMultiDeviceFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val localSnap = dao.getCountLogsOnce(currentCompCode, activeSession.sessionNo)
+                        val streams = uris.mapNotNull { uri -> context.contentResolver.openInputStream(uri) }
+                        try {
+                            XlsxHelper.mergeMultipleDeviceWorkbooks(
+                                streams = streams,
+                                expectedCompanyCode = currentCompCode,
+                                expectedSessionNo = activeSession.sessionNo,
+                                localLogs = localSnap
+                            )
+                        } finally {
+                            streams.forEach { runCatching { it.close() } }
+                        }
+                    }
+                    pendingMergeResult = result
+                } catch (e: Exception) {
+                    uploadSummaryDialog = "خطا در ادغام فایل‌ها" to (e.message ?: "خطای ناشناخته")
+                }
+            }
+        }
+    }
+
+    // Save Merged Consolidated Excel Launcher
+    val saveMergedExcelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        val merge = pendingMergeResult
+        if (uri != null && merge != null) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val mSnap = dao.getMasterItemsOnce(currentCompCode)
+                        val sSnap = dao.getSessionStocksOnce(currentCompCode, activeSession.sessionNo)
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            XlsxHelper.exportMergedWorkbook(
+                                output = out,
+                                companyCode = currentCompCode,
+                                sessionNo = activeSession.sessionNo,
+                                sessionDate = activeSession.sessionDate,
+                                masterItems = mSnap,
+                                sessionStocks = sSnap,
+                                mergeResult = merge
+                            )
+                        }
+                    }
+                    pendingMergeResult = null
+                    uploadSummaryDialog = "اکسل تجمیعی چنددستگاهی ذخیره شد ✅" to
+                        "فایل نهایی شامل ۳ شیت (Consolidated تجمیعی، All_Devices_Logs جزئیات همه گوشی‌ها، و Summary عملکرد دستگاه‌ها) ذخیره گردید."
+                } catch (e: Exception) {
+                    uploadSummaryDialog = "خطا در ذخیره فایل ادغام" to (e.message ?: "خطای ناشناخته")
                 }
             }
         }
@@ -195,7 +291,7 @@ fun PakChoobRootApp() {
                         }
                         allLogs.size
                     }
-                    uploadSummaryDialog = "بکاپ کامل ذخیره شد ✅" to "تعداد $total ردیف شمارش از تمام اسناد شرکت $currentCompCode در فایل اکسل ذخیره شد."
+                    uploadSummaryDialog = "بکاپ کامل ذخیره شد ✅" to "تعداد $total ردیف شمارش از تمام اسناد شرکت $currentCompCode ذخیره شد."
                 } catch (e: Exception) {
                     uploadSummaryDialog = "خطا در ذخیره بکاپ" to (e.message ?: "خطای ناشناخته")
                 }
@@ -230,6 +326,35 @@ fun PakChoobRootApp() {
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "خطا در اشتراک‌گذاری: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun triggerShareMerged(merge: MultiDeviceMergeResult) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val mSnap = dao.getMasterItemsOnce(currentCompCode)
+                    val sSnap = dao.getSessionStocksOnce(currentCompCode, activeSession.sessionNo)
+                    ShareUtil.shareXlsxFile(
+                        context = context,
+                        fileName = "PakChoob_MERGED_${currentCompCode}_${activeSession.sessionNo}.xlsx",
+                        subject = "گزارش تجمیعی چنددستگاهی پاک چوب - سند ${activeSession.sessionNo}"
+                    ) { fos ->
+                        XlsxHelper.exportMergedWorkbook(
+                            output = fos,
+                            companyCode = currentCompCode,
+                            sessionNo = activeSession.sessionNo,
+                            sessionDate = activeSession.sessionDate,
+                            masterItems = mSnap,
+                            sessionStocks = sSnap,
+                            mergeResult = merge
+                        )
+                    }
+                }
+                pendingMergeResult = null
+            } catch (e: Exception) {
+                Toast.makeText(context, "خطا در ارسال فایل ادغام: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -285,7 +410,6 @@ fun PakChoobRootApp() {
                             if (summary.importedLocations.isNotEmpty()) append("• محل‌های قرارگیری واردشده: ${summary.importedLocations.size}\n")
                             append("• تداخل کد قدیم 🔴: ${summary.legacyConflictCount}\n")
                             append("• محل قرارگیری تعریف‌نشده ⚠️: ${summary.missingLocationCount}")
-                            if (summary.missingLocationCount > 0) append("\n\nلطفاً محل‌های علامت‌دار را در تب «محل‌ها» تعریف کنید.")
                         }
                         uploadSummaryDialog = "گزارش آپلود مستر کالا" to msg
                     }
@@ -343,9 +467,9 @@ fun PakChoobRootApp() {
                         val msg = buildString {
                             if (summary.warningMessage.isNotBlank()) append("⚠️ ${summary.warningMessage}\n\n")
                             append("• کل ردیف‌های خوانده‌شده: ${summary.totalRowsRead}\n")
-                            append("• رکوردهای موجودی سند ثبت‌شده: ${summary.importedStocks.size}\n")
+                            append("• رکوردهای موجودی سند (با Valuation/Batch): ${summary.importedStocks.size}\n")
                             if (summary.alsoExtractedMasters.isNotEmpty()) append("• کالاهای مستر هم‌زمان بروزرسانی شد: ${summary.alsoExtractedMasters.size}\n")
-                            append("• کدهای SAP که هنوز در مستر کالا نیستند: ${summary.missingInMasterCount}\n")
+                            append("• اقلامی که هنوز در مستر کالا نیستند: ${summary.missingInMasterCount}\n")
                             append("• محل قرارگیری تعریف‌نشده ⚠️: ${summary.missingLocationCount}")
                         }
                         uploadSummaryDialog = "گزارش آپلود موجودی سند انبارگردانی" to msg
@@ -395,7 +519,7 @@ fun PakChoobRootApp() {
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 context.contentResolver.openOutputStream(uri)?.use { XlsxHelper.exportMasterTemplate(it, currentCompCode) }
-                withContext(Dispatchers.Main) { Toast.makeText(context, "فایل نمونه مستر کالا ذخیره شد", Toast.LENGTH_SHORT).show() }
+                withContext(Dispatchers.Main) { Toast.makeText(context, "فایل نمونه مستر کالا (با Valuation/Batch) ذخیره شد", Toast.LENGTH_SHORT).show() }
             }
         }
     }
@@ -428,14 +552,14 @@ fun PakChoobRootApp() {
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = PakChoobGreen,
+                    containerColor = p.headerBg,
                     titleContentColor = Color.White
                 ),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(32.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color.White),
                             contentAlignment = Alignment.Center
@@ -443,35 +567,49 @@ fun PakChoobRootApp() {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_pakchoob_logo),
                                 contentDescription = null,
-                                modifier = Modifier.height(22.dp)
+                                modifier = Modifier.height(20.dp)
                             )
                         }
                         Column {
-                            Text("انبارگردانی پاک چوب", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("انبارگردانی پاک چوب", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(
-                                text = "شرکت: $currentCompCode | سند: ${activeSession.sessionNo} (${if (activeSession.isActive) "فعال" else "بسته"}) | ${loggedInUser.fullName}",
+                                text = "$currentCompCode | سند ${activeSession.sessionNo} | ${loggedInUser.fullName}",
                                 fontSize = 10.sp,
-                                color = Color(0xFFD7F2EC)
+                                color = p.headerSubText
                             )
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { activeSessionId = null }) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = "تغییر سند/شرکت", tint = Color.White)
+                    IconButton(onClick = { onSetDarkMode(!isDarkMode) }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "حالت شب/روز",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                    IconButton(onClick = {
-                        loggedInUserId = null
-                        activeCompanyCode = null
-                        activeSessionId = null
-                    }) {
-                        Icon(Icons.Default.Logout, contentDescription = "خروج", tint = Color.White)
+                    IconButton(onClick = { showAboutDialog = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Info, contentDescription = "نسخه برنامه", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { activeSessionId = null }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = "تغییر سند/شرکت", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            loggedInUserId = null
+                            activeCompanyCode = null
+                            activeSessionId = null
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.Logout, contentDescription = "خروج", tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                 }
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
+            NavigationBar(containerColor = p.card) {
                 NavigationBarItem(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
@@ -513,8 +651,9 @@ fun PakChoobRootApp() {
                     countLogs = countLogs,
                     dao = dao,
                     prefs = prefs,
-                    preselectedSapCode = preselectedSapCode,
-                    onClearPreselected = { preselectedSapCode = null }
+                    abnormalQtyThreshold = abnormalThreshold,
+                    preselectedVariantKey = preselectedVariantKey,
+                    onClearPreselected = { preselectedVariantKey = null }
                 )
                 1 -> ReportScreen(
                     companyCode = currentCompCode,
@@ -529,13 +668,14 @@ fun PakChoobRootApp() {
                         exportReconciliationLauncher.launch("PakChoob_${currentCompCode}_${activeSession.sessionNo}.xlsx")
                     },
                     onShareExcel = { triggerShareReconciliation() },
+                    onMergeMultiDevice = { pickMultiDeviceFilesLauncher.launch(arrayOf("*/*")) },
                     onDeleteLog = { log ->
-                        if (loggedInUser.isAdmin && activeSession.isActive) {
+                        if ((loggedInUser.isAdmin || loggedInUser.canCount) && activeSession.isActive) {
                             scope.launch(Dispatchers.IO) { dao.deleteCountLog(log) }
                         }
                     },
-                    onJumpToCountItem = { sapCode ->
-                        preselectedSapCode = sapCode
+                    onJumpToCountVariant = { variantKey ->
+                        preselectedVariantKey = variantKey
                         activeTab = 0
                     }
                 )
@@ -550,9 +690,9 @@ fun PakChoobRootApp() {
                     onImportMaster = { importMasterLauncher.launch(arrayOf("*/*")) },
                     onImportSessionStock = { importSessionStockLauncher.launch(arrayOf("*/*")) },
                     onImportLocations = { importLocationsLauncher.launch(arrayOf("*/*")) },
-                    onDownloadMasterTemplate = { downloadMasterTemplateLauncher.launch("1_Master_Items_${currentCompCode}.xlsx") },
-                    onDownloadSessionTemplate = { downloadSessionTemplateLauncher.launch("2_Session_Stock_${currentCompCode}_${activeSession.sessionNo}.xlsx") },
-                    onDownloadLocationsTemplate = { downloadLocationsTemplateLauncher.launch("3_Allowed_Locations_${currentCompCode}.xlsx") }
+                    onDownloadMasterTemplate = { downloadMasterTemplateLauncher.launch("v4_1_Master_Items_${currentCompCode}.xlsx") },
+                    onDownloadSessionTemplate = { downloadSessionTemplateLauncher.launch("v4_2_Session_Stock_${currentCompCode}_${activeSession.sessionNo}.xlsx") },
+                    onDownloadLocationsTemplate = { downloadLocationsTemplateLauncher.launch("v4_3_Allowed_Locations_${currentCompCode}.xlsx") }
                 )
                 3 -> if (loggedInUser.isAdmin) {
                     SettingsScreen(
@@ -562,8 +702,16 @@ fun PakChoobRootApp() {
                         activeCompanyCode = currentCompCode,
                         activeSession = activeSession,
                         activeUser = loggedInUser,
+                        isDarkMode = isDarkMode,
+                        abnormalQtyThreshold = abnormalThreshold,
                         prefs = prefs,
                         dao = dao,
+                        onToggleDarkMode = onSetDarkMode,
+                        onUpdateThreshold = { newVal ->
+                            abnormalThreshold = newVal
+                            prefs.abnormalQtyThreshold = newVal
+                        },
+                        onShowAbout = { showAboutDialog = true },
                         onSelectCompany = { newComp ->
                             activeCompanyCode = newComp
                             activeSessionId = null
@@ -581,16 +729,54 @@ fun PakChoobRootApp() {
         }
     }
 
+    // Multi-Device Merge Summary Dialog -> Save or Share 3-Sheet Consolidated Workbook!
+    if (pendingMergeResult != null) {
+        val m = pendingMergeResult!!
+        AlertDialog(
+            onDismissRequest = { pendingMergeResult = null },
+            containerColor = p.card,
+            title = { Text("گزارش ادغام فایل‌های چند گوشی ✅", fontWeight = FontWeight.Bold, color = p.primary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("• فایل‌های اکسل خوانده‌شده: ${m.filesProcessed}", fontSize = 13.sp)
+                    Text("• ثبت‌های این گوشی: ${m.includedLocalLogs}", fontSize = 13.sp)
+                    Text("• ثبت‌های جدید از گوشی‌های دیگر: ${m.externalRowsImported}", fontSize = 13.sp)
+                    Text("• تعداد کل دستگاه‌ها: ${m.distinctDevices.size}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = p.primary)
+                    Text("• ردیف‌های کپی تکراری حذف‌شده: ${m.duplicateRowsSkipped}", fontSize = 12.sp, color = p.textSecondary)
+                    if (m.mismatchedSessionSkipped > 0) {
+                        Text("⚠️ ${m.mismatchedSessionSkipped} ردیف از سند یا شرکت دیگر نادیده گرفته شد.", fontSize = 12.sp, color = p.warnAmber)
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = p.divider)
+                    Text("خروجی شامل ۳ شیت است: تجمیع‌شده (Consolidated)، جزئیات همه گوشی‌ها (All_Devices_Logs) و خلاصه (Summary).", fontSize = 11.sp, color = p.textMuted)
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = { saveMergedExcelLauncher.launch("PakChoob_MERGED_${currentCompCode}_${activeSession.sessionNo}.xlsx") },
+                        colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                    ) { Text("ذخیره اکسل") }
+                    Button(
+                        onClick = { triggerShareMerged(m) },
+                        colors = ButtonDefaults.buttonColors(containerColor = p.primaryAccent)
+                    ) { Text("اشتراک‌گذاری") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingMergeResult = null }) { Text("بستن") } }
+        )
+    }
+
     if (uploadSummaryDialog != null) {
         val (title, body) = uploadSummaryDialog!!
         AlertDialog(
             onDismissRequest = { uploadSummaryDialog = null },
-            title = { Text(title, fontWeight = FontWeight.Bold, color = PakChoobGreen) },
+            containerColor = p.card,
+            title = { Text(title, fontWeight = FontWeight.Bold, color = p.primary) },
             text = { Text(body, fontSize = 13.sp) },
             confirmButton = {
                 Button(
                     onClick = { uploadSummaryDialog = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primary)
                 ) { Text("متوجه شدم") }
             }
         )
