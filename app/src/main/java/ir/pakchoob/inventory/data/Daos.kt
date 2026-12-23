@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface InventoryDao {
-    // Companies
+    // --- Companies ---
     @Query("SELECT * FROM companies ORDER BY companyCode ASC")
     fun observeCompanies(): Flow<List<CompanyEntity>>
 
@@ -23,24 +23,68 @@ interface InventoryDao {
     @Delete
     suspend fun deleteCompany(company: CompanyEntity)
 
-    // Users
+    @Query("""
+        SELECT
+          (SELECT COUNT(*) FROM master_items WHERE companyCode = :companyCode) +
+          (SELECT COUNT(*) FROM allowed_locations WHERE companyCode = :companyCode) +
+          (SELECT COUNT(*) FROM inventory_sessions WHERE companyCode = :companyCode) +
+          (SELECT COUNT(*) FROM session_stocks WHERE companyCode = :companyCode) +
+          (SELECT COUNT(*) FROM count_logs WHERE companyCode = :companyCode)
+    """)
+    suspend fun countCompanyLinkedData(companyCode: String): Int
+
+    // --- Users ---
     @Query("SELECT * FROM users ORDER BY id ASC")
     fun observeUsers(): Flow<List<UserEntity>>
 
     @Query("SELECT * FROM users ORDER BY id ASC")
     suspend fun getUsersOnce(): List<UserEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertUser(user: UserEntity): Long
+    @Query("SELECT * FROM users WHERE LOWER(username) = LOWER(:username) LIMIT 1")
+    suspend fun findUserByUsername(username: String): UserEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertUser(user: UserEntity): Long
+
+    @Update
+    suspend fun updateUser(user: UserEntity)
 
     @Delete
     suspend fun deleteUser(user: UserEntity)
 
-    // Allowed Locations
-    @Query("SELECT * FROM allowed_locations WHERE companyCode = :companyCode AND isActive = 1 ORDER BY locationCode ASC")
+    @Query("SELECT COUNT(*) FROM users WHERE isAdmin = 1")
+    suspend fun countAdmins(): Int
+
+    // --- Inventory Sessions ---
+    @Query("SELECT * FROM inventory_sessions WHERE companyCode = :companyCode ORDER BY isActive DESC, id DESC")
+    fun observeSessions(companyCode: String): Flow<List<InventorySessionEntity>>
+
+    @Query("SELECT * FROM inventory_sessions ORDER BY companyCode ASC, isActive DESC, id DESC")
+    fun observeAllSessions(): Flow<List<InventorySessionEntity>>
+
+    @Query("SELECT * FROM inventory_sessions WHERE companyCode = :companyCode ORDER BY id DESC")
+    suspend fun getSessionsOnce(companyCode: String): List<InventorySessionEntity>
+
+    @Query("SELECT * FROM inventory_sessions WHERE companyCode = :companyCode AND sessionNo = :sessionNo LIMIT 1")
+    suspend fun getSession(companyCode: String, sessionNo: String): InventorySessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: InventorySessionEntity): Long
+
+    @Update
+    suspend fun updateSession(session: InventorySessionEntity)
+
+    @Delete
+    suspend fun deleteSession(session: InventorySessionEntity)
+
+    @Query("SELECT COUNT(*) FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo")
+    suspend fun countLogsInSession(companyCode: String, sessionNo: String): Int
+
+    // --- Allowed Locations ---
+    @Query("SELECT * FROM allowed_locations WHERE companyCode = :companyCode AND isActive = 1 ORDER BY warehouseCode ASC, locationCode ASC")
     fun observeLocations(companyCode: String): Flow<List<AllowedLocationEntity>>
 
-    @Query("SELECT * FROM allowed_locations WHERE companyCode = :companyCode AND isActive = 1 ORDER BY locationCode ASC")
+    @Query("SELECT * FROM allowed_locations WHERE companyCode = :companyCode AND isActive = 1 ORDER BY warehouseCode ASC, locationCode ASC")
     suspend fun getLocationsOnce(companyCode: String): List<AllowedLocationEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -52,53 +96,35 @@ interface InventoryDao {
     @Delete
     suspend fun deleteLocation(location: AllowedLocationEntity)
 
-    @Query("DELETE FROM allowed_locations WHERE companyCode = :companyCode")
-    suspend fun clearLocationsForCompany(companyCode: String)
-
-    // Master Items
-    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapMaterialCode ASC")
+    // --- Master Items ---
+    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapNormalizedCode ASC")
     fun observeMasterItems(companyCode: String): Flow<List<MasterItemEntity>>
 
-    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapMaterialCode ASC")
+    @Query("SELECT * FROM master_items WHERE companyCode = :companyCode ORDER BY sapNormalizedCode ASC")
     suspend fun getMasterItemsOnce(companyCode: String): List<MasterItemEntity>
 
-    @Query("""
-        SELECT * FROM master_items
-        WHERE companyCode = :companyCode
-          AND (
-            UPPER(sapMaterialCode) LIKE '%' || UPPER(:query) || '%'
-            OR UPPER(legacyCode) LIKE '%' || UPPER(:query) || '%'
-            OR UPPER(description) LIKE '%' || UPPER(:query) || '%'
-          )
-        ORDER BY
-          CASE
-            WHEN UPPER(sapMaterialCode) = UPPER(:query) THEN 0
-            WHEN UPPER(legacyCode) = UPPER(:query) THEN 1
-            ELSE 2
-          END,
-          sapMaterialCode ASC
-        LIMIT 80
-    """)
-    suspend fun searchItems(companyCode: String, query: String): List<MasterItemEntity>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMasterItems(items: List<MasterItemEntity>)
+
+    @Query("UPDATE master_items SET warehouseCode = :newWh, defaultBinLocation = :newBin, locationMissing = 0 WHERE companyCode = :companyCode AND sapMaterialCode = :sapCode")
+    suspend fun updateMasterLocation(companyCode: String, sapCode: String, newWh: String, newBin: String)
+
+    // --- Session Stocks (Blind Qty per Inventory Session) ---
+    @Query("SELECT * FROM session_stocks WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY sapMaterialCode ASC")
+    fun observeSessionStocks(companyCode: String, sessionNo: String): Flow<List<SessionStockEntity>>
+
+    @Query("SELECT * FROM session_stocks WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY sapMaterialCode ASC")
+    suspend fun getSessionStocksOnce(companyCode: String, sessionNo: String): List<SessionStockEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertMasterItems(items: List<MasterItemEntity>)
+    suspend fun upsertSessionStocks(stocks: List<SessionStockEntity>)
 
-    @Query("DELETE FROM master_items WHERE companyCode = :companyCode")
-    suspend fun clearMasterItemsForCompany(companyCode: String)
-
-    @Query("UPDATE master_items SET defaultBinLocation = :newBin WHERE companyCode = :companyCode AND sapMaterialCode = :sapCode")
-    suspend fun updateMasterDefaultBin(companyCode: String, sapCode: String, newBin: String)
-
-    // Count Logs
+    // --- Count Logs ---
     @Query("SELECT * FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY id DESC")
     fun observeCountLogs(companyCode: String, sessionNo: String): Flow<List<CountLogEntity>>
 
     @Query("SELECT * FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY id ASC")
     suspend fun getCountLogsOnce(companyCode: String, sessionNo: String): List<CountLogEntity>
-
-    @Query("SELECT COUNT(*) FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo AND sapMaterialCode = :sapCode")
-    suspend fun getItemCountTimesInSession(companyCode: String, sessionNo: String, sapCode: String): Int
 
     @Insert
     suspend fun insertCountLog(log: CountLogEntity): Long
@@ -106,9 +132,15 @@ interface InventoryDao {
     @Delete
     suspend fun deleteCountLog(log: CountLogEntity)
 
-    // Admin Resets
+    // --- Admin Resets ---
+    @Query("DELETE FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo")
+    suspend fun resetSessionCountLogs(companyCode: String, sessionNo: String)
+
     @Query("DELETE FROM count_logs")
     suspend fun resetAllCountLogs()
+
+    @Query("DELETE FROM session_stocks")
+    suspend fun resetAllSessionStocks()
 
     @Query("DELETE FROM master_items")
     suspend fun resetAllMasterItems()

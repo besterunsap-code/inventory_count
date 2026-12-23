@@ -2,96 +2,217 @@ package ir.pakchoob.inventory.util
 
 import ir.pakchoob.inventory.data.AllowedLocationEntity
 import ir.pakchoob.inventory.data.CountLogEntity
+import ir.pakchoob.inventory.data.InventoryDao
 import ir.pakchoob.inventory.data.MasterItemEntity
+import ir.pakchoob.inventory.data.SessionStockEntity
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.math.BigDecimal
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-data class ImportResult(
-    val items: List<MasterItemEntity>,
-    val locations: List<AllowedLocationEntity>,
+data class MasterImportSummary(
+    val totalRowsRead: Int,
+    val importedItems: List<MasterItemEntity>,
+    val importedLocations: List<AllowedLocationEntity>,
     val detectedCompanies: Set<String>,
-    val conflictCount: Int
+    val legacyConflictCount: Int,
+    val missingLocationCount: Int,
+    val warningMessage: String = ""
+)
+
+data class SessionStockImportSummary(
+    val totalRowsRead: Int,
+    val importedStocks: List<SessionStockEntity>,
+    val alsoExtractedMasters: List<MasterItemEntity>,
+    val detectedCompanies: Set<String>,
+    val detectedSessions: Set<Pair<String, String>>,
+    val missingInMasterCount: Int,
+    val missingLocationCount: Int,
+    val warningMessage: String = ""
+)
+
+data class LocationImportSummary(
+    val totalRowsRead: Int,
+    val importedLocations: List<AllowedLocationEntity>,
+    val detectedCompanies: Set<String>,
+    val warningMessage: String = ""
 )
 
 object XlsxHelper {
 
-    fun importWorkbook(input: InputStream, defaultCompanyCode: String): ImportResult {
-        val entries = mutableMapOf<String, ByteArray>()
+    private fun readZipEntries(input: InputStream): Map<String, ByteArray> {
+        val entries = linkedMapOf<String, ByteArray>()
         ZipInputStream(input).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
-                    entries[entry.name] = zis.readBytes()
+                    entries[entry.name.replace("\\", "/")] = zis.readBytes()
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
+        return entries
+    }
 
-        val sharedStrings = entries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) } ?: emptyList()
+    private fun findEntry(entries: Map<String, ByteArray>, path: String): ByteArray? {
+        val clean = path.trimStart('/')
+        return entries[clean] ?: entries.entries.firstOrNull { it.key.equals(clean, ignoreCase = true) }?.value
+    }
+
+    // Check if (warehouseCode, locationCode) exists in allowed locations for that company
+    fun isLocationAllowed(
+        companyCode: String,
+        warehouseCode: String,
+        binLocation: String,
+        allowedList: List<AllowedLocationEntity>
+    ): Boolean {
+        val bin = binLocation.trim()
+        if (bin.isBlank()) return false
+        val wh = warehouseCode.trim()
+        val compAllowed = allowedList.filter { it.companyCode.equals(companyCode, ignoreCase = true) && it.isActive }
+        return if (wh.isNotBlank()) {
+            compAllowed.any {
+                it.warehouseCode.equals(wh, ignoreCase = true) &&
+                    it.locationCode.equals(bin, ignoreCase = true)
+            }
+        } else {
+            compAllowed.any { it.locationCode.equals(bin, ignoreCase = true) }
+        }
+    }
+
+    // Recompute legacyConflict & locationMissing flags for a company in DB after any import or location edit
+    suspend fun refreshFlagsForCompany(dao: InventoryDao, companyCode: String) {
+        val allowed = dao.getLocationsOnce(companyCode)
+        val items = dao.getMasterItemsOnce(companyCode)
+        if (items.isNotEmpty()) {
+            val conflictLegacies = items
+                .filter { it.legacyCode.isNotBlank() }
+                .groupBy { it.legacyCode.uppercase(Locale.US) }
+                .filterValues { group -> group.map { it.sapMaterialCode }.distinct().size > 1 }
+                .keys
+
+            val updated = items.map { item ->
+                val conflict = item.legacyCode.isNotBlank() &&
+                    item.legacyCode.uppercase(Locale.US) in conflictLegacies
+                val missingLoc = item.defaultBinLocation.isNotBlank() &&
+                    !isLocationAllowed(companyCode, item.warehouseCode, item.defaultBinLocation, allowed)
+                item.copy(legacyConflict = conflict, locationMissing = missingLoc)
+            }
+            dao.upsertMasterItems(updated)
+        }
+    }
+
+    // 1) Import Master Items (NO quantity required - reusable Master Data)
+    fun parseMasterWorkbook(
+        input: InputStream,
+        defaultCompanyCode: String,
+        existingAllowedLocations: List<AllowedLocationEntity>
+    ): MasterImportSummary {
+        val entries = readZipEntries(input)
+        if (entries.isEmpty()) {
+            return MasterImportSummary(0, emptyList(), emptyList(), emptySet(), 0, 0, "فایل اکسل خالی یا نامعتبر است (فرمت باید .xlsx باشد).")
+        }
+
+        val sharedStrings = findEntry(entries, "xl/sharedStrings.xml")?.let { parseSharedStrings(it) } ?: emptyList()
         val sheetPaths = resolveSheetPaths(entries)
 
-        val masterSheetEntry = sheetPaths.entries.firstOrNull {
+        val masterSheet = sheetPaths.entries.firstOrNull {
             it.key.equals("Master_Items", ignoreCase = true) ||
                 it.key.contains("master", ignoreCase = true) ||
                 it.key.contains("item", ignoreCase = true) ||
                 it.key.contains("کالا")
         } ?: sheetPaths.entries.firstOrNull()
 
-        val locSheetEntry = sheetPaths.entries.firstOrNull {
+        val locSheet = sheetPaths.entries.firstOrNull {
             it.key.equals("Allowed_Locations", ignoreCase = true) ||
                 it.key.contains("location", ignoreCase = true) ||
                 it.key.contains("bin", ignoreCase = true) ||
-                it.key.contains("محل") ||
-                it.key.contains("قفسه")
+                it.key.contains("محل")
         }
 
         val companies = mutableSetOf<String>()
-        val rawItems = mutableListOf<MasterItemEntity>()
+        val extraLocations = mutableListOf<AllowedLocationEntity>()
 
-        if (masterSheetEntry != null) {
-            val xmlBytes = entries[masterSheetEntry.value]
-            if (xmlBytes != null) {
-                val rows = parseSheetRows(xmlBytes, sharedStrings)
+        // Parse Allowed Locations first if present in same workbook
+        if (locSheet != null) {
+            findEntry(entries, locSheet.value)?.let { xml ->
+                val rows = parseSheetRows(xml, sharedStrings)
                 if (rows.size >= 2) {
-                    val headerMap = buildHeaderMap(rows[0])
-                    val idxCompany = findCol(headerMap, listOf("company_code", "company", "شرکت", "کد شرکت"))
-                    val idxSap = findCol(headerMap, listOf("sap_material_code", "sap_code", "material", "sap", "کد کالا", "کد sap"))
-                    val idxLegacy = findCol(headerMap, listOf("legacy_code", "old_code", "legacy", "کد قدیم"))
-                    val idxDesc = findCol(headerMap, listOf("description", "desc", "material_desc", "شرح کالا", "شرح"))
-                    val idxBin = findCol(headerMap, listOf("default_bin_location", "bin", "location", "location_code", "محل قرارگیری", "محل قرار گیری", "قفسه"))
-                    val idxUom = findCol(headerMap, listOf("uom", "unit", "واحد", "واحد اندازه گیری", "واحد اندازه‌گیری"))
-                    val idxExpected = findCol(headerMap, listOf("expected_qty", "system_qty", "book_qty", "stock", "موجودی", "موجودی سیستم"))
+                    val hm = buildHeaderMap(rows[0])
+                    val iComp = findCol(hm, listOf("company_code", "company", "شرکت", "کد شرکت"))
+                    val iWh = findCol(hm, listOf("warehouse_code", "warehouse", "wh", "کد انبار", "انبار", "zone", "سالن"))
+                    val iLoc = findCol(hm, listOf("location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "کد محل"))
+                    for (r in 1 until rows.size) {
+                        val row = rows[r]
+                        val loc = cleanCode(row.getOrNull(iLoc), 40)
+                        if (loc.isBlank()) continue
+                        val comp = cleanCode(row.getOrNull(iComp), 20).ifBlank { defaultCompanyCode }.uppercase(Locale.US)
+                        val wh = cleanCode(row.getOrNull(iWh), 20).ifBlank { "WH01" }.uppercase(Locale.US)
+                        companies.add(comp)
+                        extraLocations.add(AllowedLocationEntity(companyCode = comp, warehouseCode = wh, locationCode = loc, isActive = true))
+                    }
+                }
+            }
+        }
+
+        val combinedAllowed = existingAllowedLocations + extraLocations
+        val rawItems = mutableListOf<MasterItemEntity>()
+        var totalRowsRead = 0
+
+        if (masterSheet != null) {
+            findEntry(entries, masterSheet.value)?.let { xml ->
+                val rows = parseSheetRows(xml, sharedStrings)
+                if (rows.size >= 2) {
+                    val hm = buildHeaderMap(rows[0])
+                    val iComp = findCol(hm, listOf("company_code", "company", "شرکت", "کد شرکت"))
+                    val iSap = findCol(hm, listOf("sap_material_code", "sap_code", "material", "sap", "کد کالا sap", "کد کالا", "کد sap"))
+                    val iLegacy = findCol(hm, listOf("legacy_code", "old_code", "legacy", "کد قدیم"))
+                    val iDesc = findCol(hm, listOf("description", "desc", "material_desc", "شرح کالا", "شرح"))
+                    val iUom = findCol(hm, listOf("uom", "unit", "واحد اندازه گیری", "واحد اندازه‌گیری", "واحد"))
+                    val iWh = findCol(hm, listOf("warehouse_code", "warehouse", "wh", "کد انبار", "انبار"))
+                    val iBin = findCol(hm, listOf("default_bin_location", "bin_location", "location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "قفسه"))
+
+                    if (iSap < 0) {
+                        return MasterImportSummary(
+                            0, emptyList(), extraLocations, companies, 0, 0,
+                            "ستون کد کالا SAP (sap_material_code) در ردیف اول فایل پیدا نشد."
+                        )
+                    }
 
                     for (r in 1 until rows.size) {
                         val row = rows[r]
-                        val sap = cleanCode(row.getOrNull(idxSap))
+                        if (row.all { it.isBlank() }) continue
+                        totalRowsRead++
+                        val sap = cleanCode(row.getOrNull(iSap), 40)
                         if (sap.isBlank()) continue
-                        val comp = cleanCode(row.getOrNull(idxCompany)).ifBlank { defaultCompanyCode.uppercase(Locale.US) }
-                        val legacy = cleanCode(row.getOrNull(idxLegacy))
-                        val desc = row.getOrNull(idxDesc)?.trim().orEmpty()
-                        val bin = cleanCode(row.getOrNull(idxBin))
-                        val uom = row.getOrNull(idxUom)?.trim().orEmpty().ifBlank { "EA" }
-                        val expected = parseDoubleSafe(row.getOrNull(idxExpected))
+                        val comp = cleanCode(row.getOrNull(iComp), 20).ifBlank { defaultCompanyCode }.uppercase(Locale.US)
+                        val legacy = cleanCode(row.getOrNull(iLegacy), 40)
+                        val desc = row.getOrNull(iDesc)?.trim().orEmpty().take(100)
+                        val uom = row.getOrNull(iUom)?.trim().orEmpty().ifBlank { "EA" }.take(20)
+                        val wh = cleanCode(row.getOrNull(iWh), 20).uppercase(Locale.US)
+                        val bin = cleanCode(row.getOrNull(iBin), 40)
+                        val locMissing = bin.isNotBlank() && !isLocationAllowed(comp, wh, bin, combinedAllowed)
 
                         companies.add(comp)
                         rawItems.add(
                             MasterItemEntity(
                                 companyCode = comp,
                                 sapMaterialCode = sap,
+                                sapNormalizedCode = AppPrefs.stripLeadingZeros(sap),
                                 legacyCode = legacy,
                                 description = desc,
                                 uom = uom,
+                                warehouseCode = wh,
                                 defaultBinLocation = bin,
-                                expectedQty = expected,
-                                legacyConflict = false
+                                legacyConflict = false,
+                                locationMissing = locMissing
                             )
                         )
                     }
@@ -99,98 +220,204 @@ object XlsxHelper {
             }
         }
 
-        // Detect legacy code conflicts per company (same legacyCode -> >1 distinct sapMaterialCode)
         val conflictKeys = rawItems
             .filter { it.legacyCode.isNotBlank() }
-            .groupBy { it.companyCode to it.legacyCode }
-            .filterValues { group -> group.map { it.sapMaterialCode }.distinct().size > 1 }
+            .groupBy { it.companyCode to it.legacyCode.uppercase(Locale.US) }
+            .filterValues { grp -> grp.map { it.sapMaterialCode }.distinct().size > 1 }
             .keys
 
         val finalItems = rawItems.map { item ->
-            val hasConflict = item.legacyCode.isNotBlank() && (item.companyCode to item.legacyCode) in conflictKeys
+            val hasConflict = item.legacyCode.isNotBlank() &&
+                (item.companyCode to item.legacyCode.uppercase(Locale.US)) in conflictKeys
             item.copy(legacyConflict = hasConflict)
         }
 
-        // Parse Allowed Locations sheet if present
-        val locations = mutableListOf<AllowedLocationEntity>()
-        if (locSheetEntry != null) {
-            val xmlBytes = entries[locSheetEntry.value]
-            if (xmlBytes != null) {
-                val rows = parseSheetRows(xmlBytes, sharedStrings)
+        return MasterImportSummary(
+            totalRowsRead = totalRowsRead,
+            importedItems = finalItems,
+            importedLocations = extraLocations,
+            detectedCompanies = companies,
+            legacyConflictCount = finalItems.count { it.legacyConflict },
+            missingLocationCount = finalItems.count { it.locationMissing },
+            warningMessage = if (finalItems.isEmpty()) "هیچ ردیف کالای معتبری در فایل یافت نشد." else ""
+        )
+    }
+
+    // 2) Import Session Stock (Inventory Round SAP Stock: sap_material_code + expected_qty + uom + session_no)
+    fun parseSessionStockWorkbook(
+        input: InputStream,
+        defaultCompanyCode: String,
+        defaultSessionNo: String,
+        existingMasters: List<MasterItemEntity>,
+        existingAllowedLocations: List<AllowedLocationEntity>
+    ): SessionStockImportSummary {
+        val entries = readZipEntries(input)
+        if (entries.isEmpty()) {
+            return SessionStockImportSummary(0, emptyList(), emptyList(), emptySet(), emptySet(), 0, 0, "فایل اکسل خالی یا نامعتبر است (.xlsx).")
+        }
+
+        val sharedStrings = findEntry(entries, "xl/sharedStrings.xml")?.let { parseSharedStrings(it) } ?: emptyList()
+        val sheetPaths = resolveSheetPaths(entries)
+
+        val targetSheet = sheetPaths.entries.firstOrNull {
+            it.key.contains("session", ignoreCase = true) ||
+                it.key.contains("stock", ignoreCase = true) ||
+                it.key.contains("count", ignoreCase = true) ||
+                it.key.contains("سند") ||
+                it.key.contains("موجودی")
+        } ?: sheetPaths.entries.firstOrNull()
+
+        val companies = mutableSetOf<String>()
+        val sessions = mutableSetOf<Pair<String, String>>()
+        val stocks = mutableListOf<SessionStockEntity>()
+        val extraMasters = mutableListOf<MasterItemEntity>()
+        var totalRowsRead = 0
+
+        val existingMasterSet = existingMasters.map { it.companyCode.uppercase(Locale.US) to it.sapMaterialCode }.toSet()
+
+        if (targetSheet != null) {
+            findEntry(entries, targetSheet.value)?.let { xml ->
+                val rows = parseSheetRows(xml, sharedStrings)
                 if (rows.size >= 2) {
-                    val headerMap = buildHeaderMap(rows[0])
-                    val idxCompany = findCol(headerMap, listOf("company_code", "company", "شرکت", "کد شرکت"))
-                    val idxLoc = findCol(headerMap, listOf("location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "کد محل"))
-                    val idxZone = findCol(headerMap, listOf("zone", "area", "بخش", "زون"))
-                    val idxActive = findCol(headerMap, listOf("is_active", "active", "فعال"))
+                    val hm = buildHeaderMap(rows[0])
+                    val iComp = findCol(hm, listOf("company_code", "company", "شرکت", "کد شرکت"))
+                    val iSess = findCol(hm, listOf("session_no", "inventory_no", "doc_no", "round", "شماره انبارگردانی", "کد انبارگردانی", "کد انبار گردانی", "شماره سند"))
+                    val iSap = findCol(hm, listOf("sap_material_code", "sap_code", "material", "sap", "کد کالا sap", "کد کالا", "کد sap"))
+                    val iQty = findCol(hm, listOf("expected_qty", "sap_qty", "system_qty", "book_qty", "qty", "stock", "تعداد موجود در sap", "موجودی سیستم", "موجودی", "تعداد"))
+                    val iUom = findCol(hm, listOf("uom", "unit", "واحد اندازه گیری", "واحد اندازه‌گیری", "واحد"))
+                    val iWh = findCol(hm, listOf("warehouse_code", "warehouse", "wh", "کد انبار", "انبار"))
+                    val iBin = findCol(hm, listOf("default_bin_location", "bin_location", "location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "قفسه"))
+                    // Optional fields if user uploads Combined 9-column sheet
+                    val iLegacy = findCol(hm, listOf("legacy_code", "old_code", "legacy", "کد قدیم"))
+                    val iDesc = findCol(hm, listOf("description", "desc", "material_desc", "شرح کالا", "شرح"))
+
+                    if (iSap < 0) {
+                        return SessionStockImportSummary(
+                            0, emptyList(), emptyList(), emptySet(), emptySet(), 0, 0,
+                            "ستون کد کالا SAP (sap_material_code) در فایل پیدا نشد."
+                        )
+                    }
 
                     for (r in 1 until rows.size) {
                         val row = rows[r]
-                        val locCode = cleanCode(row.getOrNull(idxLoc))
-                        if (locCode.isBlank()) continue
-                        val comp = cleanCode(row.getOrNull(idxCompany)).ifBlank { defaultCompanyCode.uppercase(Locale.US) }
-                        val zone = row.getOrNull(idxZone)?.trim().orEmpty()
-                        val activeStr = row.getOrNull(idxActive)?.trim().orEmpty()
-                        val isActive = activeStr.isBlank() || !activeStr.equals("false", ignoreCase = true) && activeStr != "0"
+                        if (row.all { it.isBlank() }) continue
+                        totalRowsRead++
+                        val sap = cleanCode(row.getOrNull(iSap), 40)
+                        if (sap.isBlank()) continue
+                        val comp = cleanCode(row.getOrNull(iComp), 20).ifBlank { defaultCompanyCode }.uppercase(Locale.US)
+                        val sess = cleanCode(row.getOrNull(iSess), 40).ifBlank { defaultSessionNo }
+                        val qty = parseDoubleSafe(row.getOrNull(iQty))
+                        val uom = row.getOrNull(iUom)?.trim().orEmpty().ifBlank { "EA" }.take(20)
+                        val wh = cleanCode(row.getOrNull(iWh), 20).uppercase(Locale.US)
+                        val bin = cleanCode(row.getOrNull(iBin), 40)
+                        val locMissing = bin.isNotBlank() && !isLocationAllowed(comp, wh, bin, existingAllowedLocations)
+
                         companies.add(comp)
-                        locations.add(
-                            AllowedLocationEntity(
+                        sessions.add(comp to sess)
+                        stocks.add(
+                            SessionStockEntity(
                                 companyCode = comp,
-                                locationCode = locCode,
-                                zone = zone,
-                                isActive = isActive
+                                sessionNo = sess,
+                                sapMaterialCode = sap,
+                                expectedQty = qty,
+                                uom = uom,
+                                warehouseCode = wh,
+                                binLocation = bin,
+                                locationMissing = locMissing
                             )
                         )
+
+                        // If combined template includes description/legacy, also extract master item
+                        if (iDesc >= 0 || iLegacy >= 0) {
+                            val desc = row.getOrNull(iDesc)?.trim().orEmpty().take(100)
+                            val legacy = cleanCode(row.getOrNull(iLegacy), 40)
+                            if (desc.isNotBlank() || legacy.isNotBlank()) {
+                                extraMasters.add(
+                                    MasterItemEntity(
+                                        companyCode = comp,
+                                        sapMaterialCode = sap,
+                                        sapNormalizedCode = AppPrefs.stripLeadingZeros(sap),
+                                        legacyCode = legacy,
+                                        description = desc,
+                                        uom = uom,
+                                        warehouseCode = wh,
+                                        defaultBinLocation = bin,
+                                        legacyConflict = false,
+                                        locationMissing = locMissing
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        return ImportResult(
-            items = finalItems,
-            locations = locations,
+        val combinedMasters = existingMasterSet + extraMasters.map { it.companyCode.uppercase(Locale.US) to it.sapMaterialCode }
+        val missingInMaster = stocks.count { (it.companyCode.uppercase(Locale.US) to it.sapMaterialCode) !in combinedMasters }
+
+        return SessionStockImportSummary(
+            totalRowsRead = totalRowsRead,
+            importedStocks = stocks,
+            alsoExtractedMasters = extraMasters,
             detectedCompanies = companies,
-            conflictCount = finalItems.count { it.legacyConflict }
+            detectedSessions = sessions,
+            missingInMasterCount = missingInMaster,
+            missingLocationCount = stocks.count { it.locationMissing },
+            warningMessage = if (stocks.isEmpty()) "هیچ ردیف معتبری برای سند انبارگردانی پیدا نشد." else ""
         )
     }
 
-    fun importLocationsOnly(input: InputStream, defaultCompanyCode: String): List<AllowedLocationEntity> {
-        val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(input).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) entries[entry.name] = zis.readBytes()
-                zis.closeEntry()
-                entry = zis.nextEntry
+    // 3) Import Allowed Locations (RTL: company_code, warehouse_code, location_code)
+    fun parseLocationsWorkbook(input: InputStream, defaultCompanyCode: String): LocationImportSummary {
+        val entries = readZipEntries(input)
+        if (entries.isEmpty()) {
+            return LocationImportSummary(0, emptyList(), emptySet(), "فایل اکسل خالی یا نامعتبر است (.xlsx).")
+        }
+        val sharedStrings = findEntry(entries, "xl/sharedStrings.xml")?.let { parseSharedStrings(it) } ?: emptyList()
+        val sheetPaths = resolveSheetPaths(entries)
+        val locSheet = sheetPaths.entries.firstOrNull {
+            it.key.contains("location", ignoreCase = true) || it.key.contains("محل")
+        } ?: sheetPaths.entries.firstOrNull()
+
+        val locations = mutableListOf<AllowedLocationEntity>()
+        val companies = mutableSetOf<String>()
+        var totalRowsRead = 0
+
+        if (locSheet != null) {
+            findEntry(entries, locSheet.value)?.let { xml ->
+                val rows = parseSheetRows(xml, sharedStrings)
+                if (rows.size >= 2) {
+                    val hm = buildHeaderMap(rows[0])
+                    val iComp = findCol(hm, listOf("company_code", "company", "شرکت", "کد شرکت"))
+                    val iWh = findCol(hm, listOf("warehouse_code", "warehouse", "wh", "کد انبار", "انبار", "zone"))
+                    val iLoc = findCol(hm, listOf("location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "کد محل"))
+
+                    for (r in 1 until rows.size) {
+                        val row = rows[r]
+                        if (row.all { it.isBlank() }) continue
+                        totalRowsRead++
+                        val loc = cleanCode(row.getOrNull(if (iLoc >= 0) iLoc else 1), 40)
+                        if (loc.isBlank()) continue
+                        val comp = cleanCode(row.getOrNull(iComp), 20).ifBlank { defaultCompanyCode }.uppercase(Locale.US)
+                        val wh = cleanCode(row.getOrNull(if (iWh >= 0) iWh else 0), 20).ifBlank { "WH01" }.uppercase(Locale.US)
+                        companies.add(comp)
+                        locations.add(AllowedLocationEntity(companyCode = comp, warehouseCode = wh, locationCode = loc, isActive = true))
+                    }
+                }
             }
         }
-        val sharedStrings = entries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) } ?: emptyList()
-        val sheetPaths = resolveSheetPaths(entries)
-        val firstSheet = sheetPaths.entries.firstOrNull {
-            it.key.contains("location", ignoreCase = true) || it.key.contains("محل")
-        } ?: sheetPaths.entries.firstOrNull() ?: return emptyList()
-
-        val xmlBytes = entries[firstSheet.value] ?: return emptyList()
-        val rows = parseSheetRows(xmlBytes, sharedStrings)
-        if (rows.size < 2) return emptyList()
-
-        val headerMap = buildHeaderMap(rows[0])
-        val idxCompany = findCol(headerMap, listOf("company_code", "company", "شرکت", "کد شرکت"))
-        val idxLoc = findCol(headerMap, listOf("location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "کد محل"))
-        val idxZone = findCol(headerMap, listOf("zone", "area", "بخش", "زون"))
-
-        val result = mutableListOf<AllowedLocationEntity>()
-        for (r in 1 until rows.size) {
-            val row = rows[r]
-            val loc = cleanCode(row.getOrNull(if (idxLoc >= 0) idxLoc else 0))
-            if (loc.isBlank()) continue
-            val comp = cleanCode(row.getOrNull(idxCompany)).ifBlank { defaultCompanyCode.uppercase(Locale.US) }
-            val zone = row.getOrNull(idxZone)?.trim().orEmpty()
-            result.add(AllowedLocationEntity(companyCode = comp, locationCode = loc, zone = zone, isActive = true))
-        }
-        return result
+        return LocationImportSummary(
+            totalRowsRead = totalRowsRead,
+            importedLocations = locations,
+            detectedCompanies = companies,
+            warningMessage = if (locations.isEmpty()) "هیچ محل قرارگیری معتبری در فایل یافت نشد." else ""
+        )
     }
 
+    // Export Reconciliation XLSX filtered strictly by companyCode + sessionNo
+    // Preserves FULL SAP leading zeros as text (inlineStr)!
+    // Highlights: Green (OK), Orange (RECOUNTED), Blue (UNCOUNTED), Red (LEGACY_CONFLICT)
     fun exportReconciliationWorkbook(
         output: OutputStream,
         companyCode: String,
@@ -199,26 +426,49 @@ object XlsxHelper {
         deviceMac: String,
         deviceUid: String,
         masterItems: List<MasterItemEntity>,
+        sessionStocks: List<SessionStockEntity>,
         logs: List<CountLogEntity>
     ) {
         val headers = listOf(
             "company_code", "session_no", "session_date", "device_mac", "device_uid",
-            "operator_name", "sap_material_code", "legacy_code", "description", "uom",
-            "default_bin", "updated_bin", "location_changed", "counted_qty",
-            "expected_qty_blind", "variance", "audit_status", "legacy_conflict_flag",
-            "match_source", "counted_at"
+            "operator_username", "operator_name",
+            "sap_material_code", "legacy_code", "description", "uom",
+            "warehouse_code", "default_bin", "updated_warehouse", "updated_bin", "location_changed",
+            "counted_qty", "expected_qty_sap", "variance",
+            "audit_status", "legacy_conflict_flag", "location_missing_flag", "match_source", "counted_at"
         )
 
+        val masterMap = masterItems.associateBy { it.sapMaterialCode }
+        val stockMap = sessionStocks.associateBy { it.sapMaterialCode }
         val logsBySap = logs.groupBy { it.sapMaterialCode }
-        val rows = mutableListOf<Pair<Int, List<CellVal>>>()
 
+        // Universe of SAP codes for this session: sessionStocks if uploaded, plus any counted items (or all masters if no session stock uploaded yet)
+        val sapList: List<String> = if (sessionStocks.isNotEmpty()) {
+            (sessionStocks.map { it.sapMaterialCode } + logs.map { it.sapMaterialCode }).distinct()
+        } else {
+            (masterItems.map { it.sapMaterialCode } + logs.map { it.sapMaterialCode }).distinct()
+        }
+
+        val rows = mutableListOf<Pair<Int, List<CellVal>>>()
         rows.add(1 to headers.map { CellVal.Str(it) })
 
-        for (item in masterItems) {
-            val itemLogs = logsBySap[item.sapMaterialCode].orEmpty()
+        for (sap in sapList) {
+            val master = masterMap[sap]
+            val stock = stockMap[sap]
+            val itemLogs = logsBySap[sap].orEmpty()
+
+            val legacy = master?.legacyCode.orEmpty()
+            val desc = master?.description.orEmpty()
+            val uom = stock?.uom?.ifBlank { master?.uom.orEmpty() } ?: master?.uom.orEmpty()
+            val defWh = stock?.warehouseCode?.ifBlank { master?.warehouseCode.orEmpty() } ?: master?.warehouseCode.orEmpty()
+            val defBin = stock?.binLocation?.ifBlank { master?.defaultBinLocation.orEmpty() } ?: master?.defaultBinLocation.orEmpty()
+            val expectedQty = stock?.expectedQty
+            val hasConflict = master?.legacyConflict == true
+            val locMissing = (master?.locationMissing == true) || (stock?.locationMissing == true)
+
             if (itemLogs.isEmpty()) {
-                val style = if (item.legacyConflict) 5 else 4
-                val statusText = if (item.legacyConflict) "UNCOUNTED | LEGACY_CONFLICT" else "UNCOUNTED"
+                val style = if (hasConflict) 5 else 4
+                val statusText = if (hasConflict) "UNCOUNTED | LEGACY_CONFLICT" else "UNCOUNTED"
                 rows.add(
                     style to listOf(
                         CellVal.Str(companyCode),
@@ -227,18 +477,22 @@ object XlsxHelper {
                         CellVal.Str(deviceMac),
                         CellVal.Str(deviceUid),
                         CellVal.Str(""),
-                        CellVal.Str(item.sapMaterialCode),
-                        CellVal.Str(item.legacyCode),
-                        CellVal.Str(item.description),
-                        CellVal.Str(item.uom),
-                        CellVal.Str(item.defaultBinLocation),
+                        CellVal.Str(""),
+                        CellVal.Str(sap),
+                        CellVal.Str(legacy),
+                        CellVal.Str(desc),
+                        CellVal.Str(uom),
+                        CellVal.Str(defWh),
+                        CellVal.Str(defBin),
+                        CellVal.Str(""),
                         CellVal.Str(""),
                         CellVal.Str("FALSE"),
                         CellVal.Str(""),
-                        CellVal.Num(item.expectedQty),
+                        if (expectedQty != null) CellVal.Num(expectedQty) else CellVal.Str(""),
                         CellVal.Str(""),
                         CellVal.Str(statusText),
-                        CellVal.Str(if (item.legacyConflict) "TRUE" else "FALSE"),
+                        CellVal.Str(if (hasConflict) "TRUE" else "FALSE"),
+                        CellVal.Str(if (locMissing) "TRUE" else "FALSE"),
                         CellVal.Str(""),
                         CellVal.Str("")
                     )
@@ -246,25 +500,22 @@ object XlsxHelper {
             } else {
                 val isRecounted = itemLogs.size > 1
                 for (log in itemLogs) {
-                    val hasConflict = item.legacyConflict || log.legacyConflictFlag
+                    val rowConflict = hasConflict || log.legacyConflictFlag
                     val style = when {
-                        hasConflict -> 5
+                        rowConflict -> 5
                         isRecounted -> 3
                         else -> 2
                     }
                     val statusText = when {
-                        hasConflict && isRecounted -> "RECOUNTED | LEGACY_CONFLICT"
-                        hasConflict -> "OK | LEGACY_CONFLICT"
+                        rowConflict && isRecounted -> "RECOUNTED | LEGACY_CONFLICT"
+                        rowConflict -> "OK | LEGACY_CONFLICT"
                         isRecounted -> "RECOUNTED"
                         else -> "OK"
                     }
-                    val varianceCell = if (log.countedQty != null) {
-                        CellVal.Num(log.countedQty - item.expectedQty)
-                    } else {
-                        CellVal.Str("")
-                    }
-                    val countedCell = if (log.countedQty != null) {
-                        CellVal.Num(log.countedQty)
+                    val countedCell = if (log.countedQty != null) CellVal.Num(log.countedQty) else CellVal.Str("")
+                    val expectedCell = if (expectedQty != null) CellVal.Num(expectedQty) else CellVal.Str("")
+                    val varianceCell = if (log.countedQty != null && expectedQty != null) {
+                        CellVal.Num(log.countedQty - expectedQty)
                     } else {
                         CellVal.Str("")
                     }
@@ -276,19 +527,23 @@ object XlsxHelper {
                             CellVal.Str(log.sessionDate),
                             CellVal.Str(log.deviceMac),
                             CellVal.Str(log.deviceUid),
+                            CellVal.Str(log.operatorUsername),
                             CellVal.Str(log.operatorName),
                             CellVal.Str(log.sapMaterialCode),
-                            CellVal.Str(log.legacyCode),
-                            CellVal.Str(log.description),
-                            CellVal.Str(log.uom),
-                            CellVal.Str(log.originalLocation),
+                            CellVal.Str(log.legacyCode.ifBlank { legacy }),
+                            CellVal.Str(log.description.ifBlank { desc }),
+                            CellVal.Str(log.uom.ifBlank { uom }),
+                            CellVal.Str(log.originalWarehouse.ifBlank { defWh }),
+                            CellVal.Str(log.originalLocation.ifBlank { defBin }),
+                            CellVal.Str(log.updatedWarehouse),
                             CellVal.Str(log.updatedLocation),
                             CellVal.Str(if (log.locationChanged) "TRUE" else "FALSE"),
                             countedCell,
-                            CellVal.Num(item.expectedQty),
+                            expectedCell,
                             varianceCell,
                             CellVal.Str(statusText),
-                            CellVal.Str(if (hasConflict) "TRUE" else "FALSE"),
+                            CellVal.Str(if (rowConflict) "TRUE" else "FALSE"),
+                            CellVal.Str(if (locMissing || log.locationMissingFlag) "TRUE" else "FALSE"),
                             CellVal.Str(log.matchSource),
                             CellVal.Str(log.countedAt)
                         )
@@ -300,21 +555,37 @@ object XlsxHelper {
         writeSimpleXlsx(output, listOf("Reconciliation" to rows))
     }
 
-    fun exportSampleTemplate(output: OutputStream, companyCode: String) {
-        val masterRows = listOf(
-            1 to listOf("company_code", "sap_material_code", "legacy_code", "description", "default_bin_location", "uom", "expected_qty").map { CellVal.Str(it) },
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("0010000421"), CellVal.Str("OLD-9912"), CellVal.Str("ورق MDF 16 میل سفید پاک چوب"), CellVal.Str("A-01-01"), CellVal.Str("SHEET"), CellVal.Num(120.0)),
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("0010000885"), CellVal.Str("OLD-9912"), CellVal.Str("ورق MDF 16 میل گردویی پاک چوب"), CellVal.Str("A-01-02"), CellVal.Str("SHEET"), CellVal.Num(85.5)),
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("0010001200"), CellVal.Str("OLD-4410"), CellVal.Str("چسب گرانول لبه چسبان 25 کیلویی"), CellVal.Str("B-02-01"), CellVal.Str("KG"), CellVal.Num(250.0))
+    // Export 3 clean Sample Templates directly from app
+    fun exportMasterTemplate(output: OutputStream, companyCode: String) {
+        val rows = listOf(
+            1 to listOf("company_code", "sap_material_code", "legacy_code", "description", "uom", "warehouse_code", "default_bin_location").map { CellVal.Str(it) },
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("0000000010000421"), CellVal.Str("OLD-9912"), CellVal.Str("ورق MDF 16 میل سفید صابونی پاک چوب"), CellVal.Str("SHEET"), CellVal.Str("WH01"), CellVal.Str("A-01-01")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("0000000010000885"), CellVal.Str("OLD-9912"), CellVal.Str("ورق MDF 16 میل گردویی آنتیک پاک چوب"), CellVal.Str("SHEET"), CellVal.Str("WH01"), CellVal.Str("A-01-02")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("0000000010001200"), CellVal.Str("OLD-4410"), CellVal.Str("چسب گرانول لبه چسبان 25 کیلویی"), CellVal.Str("KG"), CellVal.Str("WH02"), CellVal.Str("B-02-01"))
         )
-        val locRows = listOf(
-            1 to listOf("company_code", "location_code", "zone", "is_active").map { CellVal.Str(it) },
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("A-01-01"), CellVal.Str("سالن A"), CellVal.Str("TRUE")),
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("A-01-02"), CellVal.Str("سالن A"), CellVal.Str("TRUE")),
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("B-02-01"), CellVal.Str("سالن B"), CellVal.Str("TRUE")),
-            0 to listOf(CellVal.Str(companyCode), CellVal.Str("B-02-02"), CellVal.Str("سالن B"), CellVal.Str("TRUE"))
+        writeSimpleXlsx(output, listOf("Master_Items" to rows))
+    }
+
+    fun exportSessionStockTemplate(output: OutputStream, companyCode: String, sessionNo: String) {
+        val rows = listOf(
+            1 to listOf("company_code", "session_no", "sap_material_code", "expected_qty", "uom", "warehouse_code", "default_bin_location").map { CellVal.Str(it) },
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str(sessionNo), CellVal.Str("0000000010000421"), CellVal.Num(120.0), CellVal.Str("SHEET"), CellVal.Str("WH01"), CellVal.Str("A-01-01")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str(sessionNo), CellVal.Str("0000000010000885"), CellVal.Num(85.5), CellVal.Str("SHEET"), CellVal.Str("WH01"), CellVal.Str("A-01-02")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str(sessionNo), CellVal.Str("0000000010001200"), CellVal.Num(250.25), CellVal.Str("KG"), CellVal.Str("WH02"), CellVal.Str("B-02-01"))
         )
-        writeSimpleXlsx(output, listOf("Master_Items" to masterRows, "Allowed_Locations" to locRows))
+        writeSimpleXlsx(output, listOf("Session_Stock" to rows))
+    }
+
+    fun exportLocationsTemplate(output: OutputStream, companyCode: String) {
+        val rows = listOf(
+            1 to listOf("company_code", "warehouse_code", "location_code").map { CellVal.Str(it) },
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("WH01"), CellVal.Str("A-01-01")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("WH01"), CellVal.Str("A-01-02")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("WH01"), CellVal.Str("A-01-03")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("WH02"), CellVal.Str("B-02-01")),
+            0 to listOf(CellVal.Str(companyCode), CellVal.Str("WH02"), CellVal.Str("B-02-02"))
+        )
+        writeSimpleXlsx(output, listOf("Allowed_Locations" to rows))
     }
 
     private sealed class CellVal {
@@ -427,7 +698,7 @@ $wbRelsXml
                 val maxCols = sheetRows.maxOfOrNull { it.second.size } ?: 1
                 sb.append("<cols>")
                 for (c in 1..maxCols) {
-                    val width = if (c == 9) 34 else 18
+                    val width = if (c == 10 || c == 4) 34 else 18
                     sb.append("""<col min="$c" max="$c" width="$width" customWidth="1"/>""")
                 }
                 sb.append("</cols><sheetData>")
@@ -492,7 +763,7 @@ $wbRelsXml
 
     private fun resolveSheetPaths(entries: Map<String, ByteArray>): Map<String, String> {
         val relMap = mutableMapOf<String, String>()
-        entries["xl/_rels/workbook.xml.rels"]?.let { bytes ->
+        findEntry(entries, "xl/_rels/workbook.xml.rels")?.let { bytes ->
             val parser = XmlPullParserFactory.newInstance().newPullParser()
             parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
             var event = parser.eventType
@@ -501,9 +772,12 @@ $wbRelsXml
                     val id = parser.getAttributeValue(null, "Id")
                     val target = parser.getAttributeValue(null, "Target")
                     if (id != null && target != null) {
-                        val normalized = if (target.startsWith("/")) target.drop(1)
-                        else if (target.startsWith("xl/")) target
-                        else "xl/$target"
+                        val cleaned = target.replace("\\", "/").removePrefix("../")
+                        val normalized = when {
+                            cleaned.startsWith("/") -> cleaned.drop(1)
+                            cleaned.startsWith("xl/", ignoreCase = true) -> cleaned
+                            else -> "xl/$cleaned"
+                        }
                         relMap[id] = normalized
                     }
                 }
@@ -512,7 +786,7 @@ $wbRelsXml
         }
 
         val sheets = linkedMapOf<String, String>()
-        entries["xl/workbook.xml"]?.let { bytes ->
+        findEntry(entries, "xl/workbook.xml")?.let { bytes ->
             val parser = XmlPullParserFactory.newInstance().newPullParser()
             parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
             var event = parser.eventType
@@ -521,7 +795,8 @@ $wbRelsXml
                     val name = parser.getAttributeValue(null, "name") ?: "Sheet"
                     var relId: String? = null
                     for (i in 0 until parser.attributeCount) {
-                        if (parser.getAttributeName(i).endsWith("id") && parser.getAttributeName(i) != "sheetId") {
+                        val attr = parser.getAttributeName(i)
+                        if ((attr == "r:id" || attr.endsWith(":id") || attr == "id") && attr != "sheetId") {
                             relId = parser.getAttributeValue(i)
                         }
                     }
@@ -532,7 +807,7 @@ $wbRelsXml
             }
         }
         if (sheets.isEmpty()) {
-            entries.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+            entries.keys.filter { it.startsWith("xl/worksheets/sheet", ignoreCase = true) && it.endsWith(".xml", ignoreCase = true) }
                 .sorted()
                 .forEachIndexed { idx, path -> sheets["Sheet${idx + 1}"] = path }
         }
@@ -547,7 +822,7 @@ $wbRelsXml
         var currentRow: MutableList<String>? = null
         var currentColIdx = 0
         var currentCellType: String? = null
-        var cellValue = ""
+        val cellBuf = StringBuilder()
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -559,19 +834,19 @@ $wbRelsXml
                             val ref = parser.getAttributeValue(null, "r")
                             currentColIdx = if (ref != null) cellRefToColIndex(ref) else (currentRow?.size ?: 0)
                             currentCellType = parser.getAttributeValue(null, "t")
-                            cellValue = ""
+                            cellBuf.clear()
                         }
                         "v" -> {
                             val raw = parser.nextText()
-                            cellValue = if (currentCellType == "s") {
-                                raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: ""
+                            if (currentCellType == "s") {
+                                cellBuf.append(raw.toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: "")
                             } else {
-                                raw
+                                cellBuf.append(raw)
                             }
                         }
                         "t" -> {
                             if (currentCellType == "inlineStr") {
-                                cellValue += parser.nextText()
+                                cellBuf.append(parser.nextText())
                             }
                         }
                     }
@@ -582,7 +857,7 @@ $wbRelsXml
                             val row = currentRow
                             if (row != null) {
                                 while (row.size <= currentColIdx) row.add("")
-                                row[currentColIdx] = cellValue
+                                row[currentColIdx] = cellBuf.toString()
                             }
                         }
                         "row" -> {
@@ -603,7 +878,7 @@ $wbRelsXml
     private fun buildHeaderMap(headerRow: List<String>): Map<String, Int> {
         val map = mutableMapOf<String, Int>()
         headerRow.forEachIndexed { index, raw ->
-            val norm = raw.trim().lowercase(Locale.US).replace("\u200c", " ")
+            val norm = raw.removePrefix("\uFEFF").trim().lowercase(Locale.US).replace("\u200c", " ")
             if (norm.isNotBlank()) map[norm] = index
         }
         return map
@@ -621,12 +896,22 @@ $wbRelsXml
         return -1
     }
 
-    private fun cleanCode(raw: String?): String {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.endsWith(".0") && trimmed.dropLast(2).all { it.isDigit() }) {
-            return trimmed.dropLast(2)
+    private fun cleanCode(raw: String?, maxLen: Int): String {
+        val trimmed = normalizePersianDigits(raw?.trim().orEmpty())
+        if (trimmed.isEmpty()) return ""
+        // Handle scientific notation from Excel numeric cells (e.g. 1.0000421E7 -> 10000421)
+        val unSci = if (trimmed.contains("E", ignoreCase = true) && trimmed.matches(Regex("^[0-9]+(\\.[0-9]+)?[eE][+-]?[0-9]+$"))) {
+            try {
+                BigDecimal(trimmed).stripTrailingZeros().toPlainString()
+            } catch (_: Exception) {
+                trimmed
+            }
+        } else if (trimmed.endsWith(".0") && trimmed.dropLast(2).all { it.isDigit() }) {
+            trimmed.dropLast(2)
+        } else {
+            trimmed
         }
-        return trimmed
+        return unSci.take(maxLen)
     }
 
     private fun parseDoubleSafe(raw: String?): Double {

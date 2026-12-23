@@ -9,11 +9,13 @@ import androidx.room.RoomDatabase
     entities = [
         CompanyEntity::class,
         UserEntity::class,
+        InventorySessionEntity::class,
         AllowedLocationEntity::class,
         MasterItemEntity::class,
+        SessionStockEntity::class,
         CountLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,7 +30,7 @@ abstract class AppDatabase : RoomDatabase() {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "pakchoob_inventory.db"
+                    "pakchoob_inventory_v2.db"
                 ).fallbackToDestructiveMigration().build()
                 INSTANCE = instance
                 instance

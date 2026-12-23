@@ -7,23 +7,7 @@ import java.net.NetworkInterface
 import java.security.MessageDigest
 
 class AppPrefs(private val context: Context) {
-    private val prefs = context.getSharedPreferences("pakchoob_prefs", Context.MODE_PRIVATE)
-
-    var activeCompanyCode: String
-        get() = prefs.getString("active_company", "CO01") ?: "CO01"
-        set(value) = prefs.edit().putString("active_company", value).apply()
-
-    var activeUserId: Long
-        get() = prefs.getLong("active_user_id", 1L)
-        set(value) = prefs.edit().putLong("active_user_id", value).apply()
-
-    var sessionNo: String
-        get() = prefs.getString("session_no", "1405-01") ?: "1405-01"
-        set(value) = prefs.edit().putString("session_no", value).apply()
-
-    var sessionDate: String
-        get() = prefs.getString("session_date", JalaliDateUtil.todayShamsi()) ?: JalaliDateUtil.todayShamsi()
-        set(value) = prefs.edit().putString("session_date", value).apply()
+    private val prefs = context.getSharedPreferences("pakchoob_prefs_v2", Context.MODE_PRIVATE)
 
     var customDeviceMac: String
         get() = prefs.getString("custom_device_mac", "") ?: ""
@@ -65,6 +49,13 @@ class AppPrefs(private val context: Context) {
             return MessageDigest.getInstance("SHA-256")
                 .digest(input.trim().toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
+        }
+
+        fun stripLeadingZeros(code: String): String {
+            val trimmed = code.trim()
+            if (trimmed.isEmpty()) return ""
+            val stripped = trimmed.trimStart('0')
+            return if (stripped.isEmpty()) "0" else stripped
         }
     }
 }
