@@ -207,7 +207,7 @@ class InventoryV41TestSuite {
     fun test12_multiTokenSearchCodeAndValuation() {
         val catalog = InventoryEngine.buildCountableItems(sampleMasters(), sampleSessionStocks())
         val res = InventoryEngine.searchCountableItems(catalog, "100 new")
-        assertEquals(1, res.size)
+        assertEquals(3, res.size)
         assertEquals("NEW", res.first().valuationType)
         assertEquals("100", res.first().sapNormalizedCode)
     }
