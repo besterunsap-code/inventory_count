@@ -1,4 +1,4 @@
-name: Build Pak Choob Inventory APK
+name: Test & Build Pak Choob Inventory APK (v4.1)
 
 on:
   workflow_dispatch:
@@ -18,10 +18,38 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Bundle Vazirmatn Persian Font (multi-mirror with offline fallback)
+        run: |
+          mkdir -p /tmp/vazir
+          fetch_vazir() {
+            weight="$1"
+            dest="$2"
+            for url in \
+              "https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/ttf/Vazirmatn-${weight}.ttf" \
+              "https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-${weight}.ttf" \
+              "https://raw.githubusercontent.com/google/fonts/main/ofl/vazirmatn/static/Vazirmatn-${weight}.ttf"; do
+              if curl -fsSL --retry 2 --max-time 20 "$url" -o "/tmp/vazir/tmp.ttf"; then
+                size=$(wc -c < "/tmp/vazir/tmp.ttf")
+                if [ "$size" -gt 50000 ]; then
+                  mv "/tmp/vazir/tmp.ttf" "$dest"
+                  echo "Bundled Vazirmatn-${weight}.ttf ($size bytes)"
+                  return 0
+                fi
+              fi
+            done
+            echo "Fallback: keeping bundled NotoSansArabicUI for $dest"
+          }
+          fetch_vazir "Regular" "app/src/main/res/font/app_font_regular.ttf" || true
+          fetch_vazir "Medium"  "app/src/main/res/font/app_font_medium.ttf"  || true
+          fetch_vazir "Bold"    "app/src/main/res/font/app_font_bold.ttf"    || true
+
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+
+      - name: Run Automated Unit Tests (12 Scenarios)
+        run: gradle testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
@@ -29,5 +57,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pakchoob-inventory-apk
+          name: pakchoob-inventory-apk-v4.1
           path: app/build/outputs/apk/debug/app-debug.apk
