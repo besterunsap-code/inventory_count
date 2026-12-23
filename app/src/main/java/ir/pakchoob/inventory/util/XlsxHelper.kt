@@ -191,12 +191,6 @@ object XlsxHelper {
         return result
     }
 
-    // Export Reconciliation XLSX with exact color highlights:
-    // Style 1: Header (Dark Green #1B4332, white bold)
-    // Style 2: OK (Green #DCFCE7)
-    // Style 3: RECOUNTED (Orange #FFEDD5)
-    // Style 4: UNCOUNTED (Blue #DBEAFE)
-    // Style 5: LEGACY_CONFLICT (Red #FEE2E2)
     fun exportReconciliationWorkbook(
         output: OutputStream,
         companyCode: String,
@@ -218,7 +212,6 @@ object XlsxHelper {
         val logsBySap = logs.groupBy { it.sapMaterialCode }
         val rows = mutableListOf<Pair<Int, List<CellVal>>>()
 
-        // Header row (style 1)
         rows.add(1 to headers.map { CellVal.Str(it) })
 
         for (item in masterItems) {
@@ -337,8 +330,7 @@ object XlsxHelper {
                 zos.closeEntry()
             }
 
-            val sheetOverrides = sheets.indices.joinToString("
-") { i ->
+            val sheetOverrides = sheets.indices.joinToString("\n") { i ->
                 """  <Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""
             }
             putText(
@@ -363,8 +355,7 @@ $sheetOverrides
 
             val sheetEntriesXml = sheets.mapIndexed { idx, (name, _) ->
                 """    <sheet name="${escapeXml(name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
-            }.joinToString("
-")
+            }.joinToString("\n")
             putText(
                 "xl/workbook.xml",
                 """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -375,8 +366,7 @@ $sheetEntriesXml
 </workbook>"""
             )
 
-            val wbRelsXml = sheets.indices.joinToString("
-") { idx ->
+            val wbRelsXml = sheets.indices.joinToString("\n") { idx ->
                 """  <Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>"""
             }
             val styleRelId = sheets.size + 1
@@ -389,7 +379,6 @@ $wbRelsXml
 </Relationships>"""
             )
 
-            // Styles: 0=default, 1=header(#1B4332), 2=OK(#DCFCE7), 3=RECOUNTED(#FFEDD5), 4=UNCOUNTED(#DBEAFE), 5=CONFLICT(#FEE2E2)
             putText(
                 "xl/styles.xml",
                 """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -614,7 +603,7 @@ $wbRelsXml
     private fun buildHeaderMap(headerRow: List<String>): Map<String, Int> {
         val map = mutableMapOf<String, Int>()
         headerRow.forEachIndexed { index, raw ->
-            val norm = raw.trim().lowercase(Locale.US).replace("‌", " ")
+            val norm = raw.trim().lowercase(Locale.US).replace("\u200c", " ")
             if (norm.isNotBlank()) map[norm] = index
         }
         return map
@@ -622,11 +611,11 @@ $wbRelsXml
 
     private fun findCol(headerMap: Map<String, Int>, candidates: List<String>): Int {
         for (c in candidates) {
-            val key = c.trim().lowercase(Locale.US).replace("‌", " ")
+            val key = c.trim().lowercase(Locale.US).replace("\u200c", " ")
             headerMap[key]?.let { return it }
         }
         for (c in candidates) {
-            val key = c.trim().lowercase(Locale.US).replace("‌", " ")
+            val key = c.trim().lowercase(Locale.US).replace("\u200c", " ")
             headerMap.entries.firstOrNull { it.key.contains(key) }?.let { return it.value }
         }
         return -1
@@ -687,7 +676,7 @@ $wbRelsXml
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-            .replace(""", "&quot;")
+            .replace("\"", "&quot;")
             .replace("'", "&apos;")
     }
 }
