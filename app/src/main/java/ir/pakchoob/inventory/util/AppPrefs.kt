@@ -7,7 +7,7 @@ import java.net.NetworkInterface
 import java.security.MessageDigest
 
 class AppPrefs(private val context: Context) {
-    private val prefs = context.getSharedPreferences("pakchoob_prefs_v2", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("pakchoob_prefs_v3", Context.MODE_PRIVATE)
 
     var customDeviceMac: String
         get() = prefs.getString("custom_device_mac", "") ?: ""

@@ -3,6 +3,7 @@ package ir.pakchoob.inventory.util
 import ir.pakchoob.inventory.data.AllowedLocationEntity
 import ir.pakchoob.inventory.data.CountLogEntity
 import ir.pakchoob.inventory.data.InventoryDao
+import ir.pakchoob.inventory.data.ItemConditions
 import ir.pakchoob.inventory.data.MasterItemEntity
 import ir.pakchoob.inventory.data.SessionStockEntity
 import org.xmlpull.v1.XmlPullParser
@@ -66,7 +67,6 @@ object XlsxHelper {
         return entries[clean] ?: entries.entries.firstOrNull { it.key.equals(clean, ignoreCase = true) }?.value
     }
 
-    // Check if (warehouseCode, locationCode) exists in allowed locations for that company
     fun isLocationAllowed(
         companyCode: String,
         warehouseCode: String,
@@ -87,7 +87,6 @@ object XlsxHelper {
         }
     }
 
-    // Recompute legacyConflict & locationMissing flags for a company in DB after any import or location edit
     suspend fun refreshFlagsForCompany(dao: InventoryDao, companyCode: String) {
         val allowed = dao.getLocationsOnce(companyCode)
         val items = dao.getMasterItemsOnce(companyCode)
@@ -109,7 +108,7 @@ object XlsxHelper {
         }
     }
 
-    // 1) Import Master Items (NO quantity required - reusable Master Data)
+    // 1) Import Master Items (NO quantity required)
     fun parseMasterWorkbook(
         input: InputStream,
         defaultCompanyCode: String,
@@ -140,7 +139,6 @@ object XlsxHelper {
         val companies = mutableSetOf<String>()
         val extraLocations = mutableListOf<AllowedLocationEntity>()
 
-        // Parse Allowed Locations first if present in same workbook
         if (locSheet != null) {
             findEntry(entries, locSheet.value)?.let { xml ->
                 val rows = parseSheetRows(xml, sharedStrings)
@@ -243,7 +241,7 @@ object XlsxHelper {
         )
     }
 
-    // 2) Import Session Stock (Inventory Round SAP Stock: sap_material_code + expected_qty + uom + session_no)
+    // 2) Import Session Stock (Blind SAP Stock per Session)
     fun parseSessionStockWorkbook(
         input: InputStream,
         defaultCompanyCode: String,
@@ -287,7 +285,6 @@ object XlsxHelper {
                     val iUom = findCol(hm, listOf("uom", "unit", "واحد اندازه گیری", "واحد اندازه‌گیری", "واحد"))
                     val iWh = findCol(hm, listOf("warehouse_code", "warehouse", "wh", "کد انبار", "انبار"))
                     val iBin = findCol(hm, listOf("default_bin_location", "bin_location", "location_code", "bin", "location", "محل قرارگیری", "محل قرار گیری", "قفسه"))
-                    // Optional fields if user uploads Combined 9-column sheet
                     val iLegacy = findCol(hm, listOf("legacy_code", "old_code", "legacy", "کد قدیم"))
                     val iDesc = findCol(hm, listOf("description", "desc", "material_desc", "شرح کالا", "شرح"))
 
@@ -327,7 +324,6 @@ object XlsxHelper {
                             )
                         )
 
-                        // If combined template includes description/legacy, also extract master item
                         if (iDesc >= 0 || iLegacy >= 0) {
                             val desc = row.getOrNull(iDesc)?.trim().orEmpty().take(100)
                             val legacy = cleanCode(row.getOrNull(iLegacy), 40)
@@ -368,7 +364,7 @@ object XlsxHelper {
         )
     }
 
-    // 3) Import Allowed Locations (RTL: company_code, warehouse_code, location_code)
+    // 3) Import Allowed Locations
     fun parseLocationsWorkbook(input: InputStream, defaultCompanyCode: String): LocationImportSummary {
         val entries = readZipEntries(input)
         if (entries.isEmpty()) {
@@ -415,9 +411,8 @@ object XlsxHelper {
         )
     }
 
-    // Export Reconciliation XLSX filtered strictly by companyCode + sessionNo
-    // Preserves FULL SAP leading zeros as text (inlineStr)!
-    // Highlights: Green (OK), Orange (RECOUNTED), Blue (UNCOUNTED), Red (LEGACY_CONFLICT)
+    // Export Reconciliation XLSX (2 Sheets: Reconciliation + Summary)
+    // Includes item_condition, note, full SAP leading zeros, and exact color highlights!
     fun exportReconciliationWorkbook(
         output: OutputStream,
         companyCode: String,
@@ -435,6 +430,7 @@ object XlsxHelper {
             "sap_material_code", "legacy_code", "description", "uom",
             "warehouse_code", "default_bin", "updated_warehouse", "updated_bin", "location_changed",
             "counted_qty", "expected_qty_sap", "variance",
+            "item_condition", "note",
             "audit_status", "legacy_conflict_flag", "location_missing_flag", "match_source", "counted_at"
         )
 
@@ -442,7 +438,6 @@ object XlsxHelper {
         val stockMap = sessionStocks.associateBy { it.sapMaterialCode }
         val logsBySap = logs.groupBy { it.sapMaterialCode }
 
-        // Universe of SAP codes for this session: sessionStocks if uploaded, plus any counted items (or all masters if no session stock uploaded yet)
         val sapList: List<String> = if (sessionStocks.isNotEmpty()) {
             (sessionStocks.map { it.sapMaterialCode } + logs.map { it.sapMaterialCode }).distinct()
         } else {
@@ -451,6 +446,14 @@ object XlsxHelper {
 
         val rows = mutableListOf<Pair<Int, List<CellVal>>>()
         rows.add(1 to headers.map { CellVal.Str(it) })
+
+        var countOk = 0
+        var countRecounted = 0
+        var countUncounted = 0
+        var countConflict = 0
+        var countDamaged = 0
+        var countScrap = 0
+        var countLocChanged = 0
 
         for (sap in sapList) {
             val master = masterMap[sap]
@@ -467,6 +470,8 @@ object XlsxHelper {
             val locMissing = (master?.locationMissing == true) || (stock?.locationMissing == true)
 
             if (itemLogs.isEmpty()) {
+                countUncounted++
+                if (hasConflict) countConflict++
                 val style = if (hasConflict) 5 else 4
                 val statusText = if (hasConflict) "UNCOUNTED | LEGACY_CONFLICT" else "UNCOUNTED"
                 rows.add(
@@ -490,6 +495,8 @@ object XlsxHelper {
                         CellVal.Str(""),
                         if (expectedQty != null) CellVal.Num(expectedQty) else CellVal.Str(""),
                         CellVal.Str(""),
+                        CellVal.Str(""),
+                        CellVal.Str(""),
                         CellVal.Str(statusText),
                         CellVal.Str(if (hasConflict) "TRUE" else "FALSE"),
                         CellVal.Str(if (locMissing) "TRUE" else "FALSE"),
@@ -499,8 +506,14 @@ object XlsxHelper {
                 )
             } else {
                 val isRecounted = itemLogs.size > 1
+                if (isRecounted) countRecounted++ else countOk++
                 for (log in itemLogs) {
                     val rowConflict = hasConflict || log.legacyConflictFlag
+                    if (rowConflict) countConflict++
+                    if (log.locationChanged) countLocChanged++
+                    if (log.conditionStatus == ItemConditions.DAMAGED) countDamaged++
+                    if (log.conditionStatus == ItemConditions.SCRAP) countScrap++
+
                     val style = when {
                         rowConflict -> 5
                         isRecounted -> 3
@@ -541,6 +554,8 @@ object XlsxHelper {
                             countedCell,
                             expectedCell,
                             varianceCell,
+                            CellVal.Str(ItemConditions.exportLabel(log.conditionStatus)),
+                            CellVal.Str(log.note),
                             CellVal.Str(statusText),
                             CellVal.Str(if (rowConflict) "TRUE" else "FALSE"),
                             CellVal.Str(if (locMissing || log.locationMissingFlag) "TRUE" else "FALSE"),
@@ -552,10 +567,71 @@ object XlsxHelper {
             }
         }
 
-        writeSimpleXlsx(output, listOf("Reconciliation" to rows))
+        // Sheet 2: Executive Summary
+        val summaryRows = listOf(
+            1 to listOf(CellVal.Str("شرح شاخص"), CellVal.Str("مقدار")),
+            0 to listOf(CellVal.Str("کد شرکت"), CellVal.Str(companyCode)),
+            0 to listOf(CellVal.Str("شماره سند انبارگردانی"), CellVal.Str(sessionNo)),
+            0 to listOf(CellVal.Str("تاریخ سند"), CellVal.Str(sessionDate)),
+            0 to listOf(CellVal.Str("شناسه دستگاه (MAC)"), CellVal.Str(deviceMac)),
+            0 to listOf(CellVal.Str("شناسه یکتای اندروید (UID)"), CellVal.Str(deviceUid)),
+            0 to listOf(CellVal.Str("زمان تهیه گزارش"), CellVal.Str(JalaliDateUtil.nowShamsiTimestamp())),
+            2 to listOf(CellVal.Str("اقلام شمارش‌شده عادی (سبز)"), CellVal.Num(countOk.toDouble())),
+            3 to listOf(CellVal.Str("اقلام شمارش مجدد (نارنجی)"), CellVal.Num(countRecounted.toDouble())),
+            4 to listOf(CellVal.Str("اقلام شمارش‌نشده / جاافتاده (آبی)"), CellVal.Num(countUncounted.toDouble())),
+            5 to listOf(CellVal.Str("ردیف‌های دارای تداخل کد قدیم (قرمز)"), CellVal.Num(countConflict.toDouble())),
+            0 to listOf(CellVal.Str("تعداد کل ردیف‌های ثبت‌شده"), CellVal.Num(logs.size.toDouble())),
+            0 to listOf(CellVal.Str("موارد اصلاح محل قرارگیری"), CellVal.Num(countLocChanged.toDouble())),
+            0 to listOf(CellVal.Str("موارد آسیب‌دیده (DAMAGED)"), CellVal.Num(countDamaged.toDouble())),
+            0 to listOf(CellVal.Str("موارد ضایعات (SCRAP)"), CellVal.Num(countScrap.toDouble()))
+        )
+
+        writeSimpleXlsx(output, listOf("Reconciliation" to rows, "Summary" to summaryRows))
     }
 
-    // Export 3 clean Sample Templates directly from app
+    // Full Company Backup across all sessions
+    fun exportCompanyBackupWorkbook(
+        output: OutputStream,
+        companyCode: String,
+        allLogs: List<CountLogEntity>
+    ) {
+        val headers = listOf(
+            "company_code", "session_no", "session_date", "device_mac", "device_uid",
+            "operator_username", "operator_name", "sap_material_code", "legacy_code",
+            "description", "uom", "original_wh", "original_bin", "updated_wh", "updated_bin",
+            "location_changed", "counted_qty", "item_condition", "note", "counted_at"
+        )
+        val rows = mutableListOf<Pair<Int, List<CellVal>>>()
+        rows.add(1 to headers.map { CellVal.Str(it) })
+        for (log in allLogs) {
+            rows.add(
+                0 to listOf(
+                    CellVal.Str(log.companyCode),
+                    CellVal.Str(log.sessionNo),
+                    CellVal.Str(log.sessionDate),
+                    CellVal.Str(log.deviceMac),
+                    CellVal.Str(log.deviceUid),
+                    CellVal.Str(log.operatorUsername),
+                    CellVal.Str(log.operatorName),
+                    CellVal.Str(log.sapMaterialCode),
+                    CellVal.Str(log.legacyCode),
+                    CellVal.Str(log.description),
+                    CellVal.Str(log.uom),
+                    CellVal.Str(log.originalWarehouse),
+                    CellVal.Str(log.originalLocation),
+                    CellVal.Str(log.updatedWarehouse),
+                    CellVal.Str(log.updatedLocation),
+                    CellVal.Str(if (log.locationChanged) "TRUE" else "FALSE"),
+                    if (log.countedQty != null) CellVal.Num(log.countedQty) else CellVal.Str(""),
+                    CellVal.Str(ItemConditions.exportLabel(log.conditionStatus)),
+                    CellVal.Str(log.note),
+                    CellVal.Str(log.countedAt)
+                )
+            )
+        }
+        writeSimpleXlsx(output, listOf("Full_Backup_${companyCode}" to rows))
+    }
+
     fun exportMasterTemplate(output: OutputStream, companyCode: String) {
         val rows = listOf(
             1 to listOf("company_code", "sap_material_code", "legacy_code", "description", "uom", "warehouse_code", "default_bin_location").map { CellVal.Str(it) },
@@ -625,7 +701,7 @@ $sheetOverrides
             )
 
             val sheetEntriesXml = sheets.mapIndexed { idx, (name, _) ->
-                """    <sheet name="${escapeXml(name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
+                """    <sheet name="${escapeXml(name.take(31))}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
             }.joinToString("\n")
             putText(
                 "xl/workbook.xml",
@@ -650,6 +726,7 @@ $wbRelsXml
 </Relationships>"""
             )
 
+            // Style 1 uses exact Pak Choob brand teal-green (#469080 -> darker header #2F6E61)
             putText(
                 "xl/styles.xml",
                 """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -661,7 +738,7 @@ $wbRelsXml
   <fills count="7">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1B4332"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF2F6E61"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFFEDD5"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/><bgColor indexed="64"/></patternFill></fill>
@@ -698,7 +775,11 @@ $wbRelsXml
                 val maxCols = sheetRows.maxOfOrNull { it.second.size } ?: 1
                 sb.append("<cols>")
                 for (c in 1..maxCols) {
-                    val width = if (c == 10 || c == 4) 34 else 18
+                    val width = when {
+                        maxCols == 2 && c == 1 -> 34
+                        c == 10 || c == 21 -> 32
+                        else -> 18
+                    }
                     sb.append("""<col min="$c" max="$c" width="$width" customWidth="1"/>""")
                 }
                 sb.append("</cols><sheetData>")
@@ -899,7 +980,6 @@ $wbRelsXml
     private fun cleanCode(raw: String?, maxLen: Int): String {
         val trimmed = normalizePersianDigits(raw?.trim().orEmpty())
         if (trimmed.isEmpty()) return ""
-        // Handle scientific notation from Excel numeric cells (e.g. 1.0000421E7 -> 10000421)
         val unSci = if (trimmed.contains("E", ignoreCase = true) && trimmed.matches(Regex("^[0-9]+(\\.[0-9]+)?[eE][+-]?[0-9]+$"))) {
             try {
                 BigDecimal(trimmed).stripTrailingZeros().toPlainString()

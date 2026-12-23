@@ -59,9 +59,6 @@ interface InventoryDao {
     @Query("SELECT * FROM inventory_sessions WHERE companyCode = :companyCode ORDER BY isActive DESC, id DESC")
     fun observeSessions(companyCode: String): Flow<List<InventorySessionEntity>>
 
-    @Query("SELECT * FROM inventory_sessions ORDER BY companyCode ASC, isActive DESC, id DESC")
-    fun observeAllSessions(): Flow<List<InventorySessionEntity>>
-
     @Query("SELECT * FROM inventory_sessions WHERE companyCode = :companyCode ORDER BY id DESC")
     suspend fun getSessionsOnce(companyCode: String): List<InventorySessionEntity>
 
@@ -76,9 +73,6 @@ interface InventoryDao {
 
     @Delete
     suspend fun deleteSession(session: InventorySessionEntity)
-
-    @Query("SELECT COUNT(*) FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo")
-    suspend fun countLogsInSession(companyCode: String, sessionNo: String): Int
 
     // --- Allowed Locations ---
     @Query("SELECT * FROM allowed_locations WHERE companyCode = :companyCode AND isActive = 1 ORDER BY warehouseCode ASC, locationCode ASC")
@@ -125,6 +119,9 @@ interface InventoryDao {
 
     @Query("SELECT * FROM count_logs WHERE companyCode = :companyCode AND sessionNo = :sessionNo ORDER BY id ASC")
     suspend fun getCountLogsOnce(companyCode: String, sessionNo: String): List<CountLogEntity>
+
+    @Query("SELECT * FROM count_logs WHERE companyCode = :companyCode ORDER BY sessionNo ASC, id ASC")
+    suspend fun getAllCompanyCountLogsOnce(companyCode: String): List<CountLogEntity>
 
     @Insert
     suspend fun insertCountLog(log: CountLogEntity): Long

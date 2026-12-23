@@ -10,6 +10,26 @@ object SecurityConfig {
     const val ADMIN_RESET_SHA256 = "46f5d3ab2a6e2f80d8908a4c625b53ff7ca827161dae15aaf6efb856596965e9"
 }
 
+object ItemConditions {
+    const val GOOD = "GOOD"
+    const val DAMAGED = "DAMAGED"
+    const val SCRAP = "SCRAP"
+
+    fun labelFa(code: String): String = when (code) {
+        GOOD -> "سالم"
+        DAMAGED -> "آسیب‌دیده"
+        SCRAP -> "ضایعات"
+        else -> "سالم"
+    }
+
+    fun exportLabel(code: String): String = when (code) {
+        GOOD -> "سالم (GOOD)"
+        DAMAGED -> "آسیب‌دیده (DAMAGED)"
+        SCRAP -> "ضایعات (SCRAP)"
+        else -> code
+    }
+}
+
 @Entity(tableName = "companies")
 data class CompanyEntity(
     @PrimaryKey val companyCode: String,
@@ -38,7 +58,7 @@ data class UserEntity(
         if (canCount) list.add("ثبت تعداد")
         if (canEditLocation) list.add("اصلاح محل")
         if (canImportExcel) list.add("آپلود اکسل")
-        if (canExportExcel) list.add("دانلود اکسل")
+        if (canExportExcel) list.add("دانلود و اشتراک اکسل")
         return if (list.isEmpty()) "بدون مجوز" else list.joinToString(" • ")
     }
 }
@@ -79,8 +99,8 @@ data class AllowedLocationEntity(
 data class MasterItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val companyCode: String,
-    val sapMaterialCode: String,      // Stored FULL with leading zeros (up to 40 chars)
-    val sapNormalizedCode: String,    // Leading zeros stripped for UI display & fast search
+    val sapMaterialCode: String,      // Full SAP code with leading zeros (up to 40 chars)
+    val sapNormalizedCode: String,    // Leading zeros stripped for UI display & search
     val legacyCode: String,           // Up to 40 chars
     val description: String,          // Up to 100 chars
     val uom: String,
@@ -101,7 +121,7 @@ data class SessionStockEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val companyCode: String,
     val sessionNo: String,
-    val sapMaterialCode: String,      // Stored FULL with leading zeros
+    val sapMaterialCode: String,      // Full SAP code with leading zeros
     val expectedQty: Double,          // Blind stock: NEVER displayed in Count UI, only in Export
     val uom: String,
     val warehouseCode: String = "",
@@ -122,7 +142,7 @@ data class CountLogEntity(
     val deviceUid: String,
     val operatorUsername: String,
     val operatorName: String,
-    val sapMaterialCode: String,      // FULL with leading zeros
+    val sapMaterialCode: String,      // Full SAP code with leading zeros
     val legacyCode: String,
     val description: String,
     val uom: String,                  // Locked from master/session item
@@ -132,7 +152,9 @@ data class CountLogEntity(
     val updatedLocation: String,
     val locationChanged: Boolean,
     val countedQty: Double?,          // Nullable when user only edits location
-    val matchSource: String,          // SAP_DIRECT, LEGACY_DIRECT, LEGACY_CONFLICT_RESOLVED, SEARCH_MATCH
+    val conditionStatus: String = ItemConditions.GOOD, // GOOD, DAMAGED, SCRAP
+    val note: String = "",
+    val matchSource: String,          // SAP_DIRECT, LEGACY_DIRECT, LEGACY_CONFLICT_RESOLVED, SHELF_MODE, SEARCH_MATCH
     val legacyConflictFlag: Boolean,
     val locationMissingFlag: Boolean,
     val countedAt: String

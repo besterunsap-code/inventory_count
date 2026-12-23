@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="45dp"
+    android:height="72dp"
+    android:viewportWidth="45"
+    android:viewportHeight="72">
+    <!-- Left vertical pillar -->
+    <path
+        android:fillColor="#469080"
+        android:pathData="M0,0 L14,0 L14,72 L0,72 Z" />
+    <!-- Upper-right geometric P/inverted-C block -->
+    <path
+        android:fillColor="#469080"
+        android:pathData="M17,0 L45,0 L45,34.5 L17,34.5 L17,22.5 L31,22.5 L31,12 L17,12 Z" />
+    <!-- Lower-right geometric C block -->
+    <path
+        android:fillColor="#469080"
+        android:pathData="M17,37.5 L45,37.5 L45,49.5 L31,49.5 L31,60 L45,60 L45,72 L17,72 Z" />
+</vector>

@@ -6,22 +6,30 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ir.pakchoob.inventory.R
 import ir.pakchoob.inventory.data.*
 import ir.pakchoob.inventory.util.AppPrefs
 import ir.pakchoob.inventory.util.JalaliDateUtil
+import ir.pakchoob.inventory.util.ShareUtil
 import ir.pakchoob.inventory.util.XlsxHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,9 +66,9 @@ fun PakChoobRootApp() {
     var activeCompanyCode by remember { mutableStateOf<String?>(null) }
     var activeSessionId by remember { mutableStateOf<Long?>(null) }
     var activeTab by remember { mutableIntStateOf(0) }
+    var preselectedSapCode by remember { mutableStateOf<String?>(null) }
     var uploadSummaryDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // Seed initial default company, admin user (user: admin / pass: 09127699883), and first active session
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             if (dao.getCompaniesOnce().isEmpty()) {
@@ -96,7 +104,6 @@ fun PakChoobRootApp() {
 
     val loggedInUser = users.firstOrNull { it.id == loggedInUserId }
 
-    // 1. Login Screen (Required for ALL users including Admin)
     if (loggedInUser == null) {
         LoginScreen(
             dao = dao,
@@ -109,7 +116,6 @@ fun PakChoobRootApp() {
         return
     }
 
-    // 2. Company & Inventory Session Selector Screen
     val currentCompCode = activeCompanyCode
     val sessionsForCompany by dao.observeSessions(currentCompCode ?: "CO01").collectAsState(initial = emptyList())
     val activeSession = sessionsForCompany.firstOrNull { it.id == activeSessionId }
@@ -133,7 +139,6 @@ fun PakChoobRootApp() {
         return
     }
 
-    // Ensure non-admin never stays on Settings tab if permissions were edited
     LaunchedEffect(loggedInUser.isAdmin) {
         if (!loggedInUser.isAdmin && activeTab == 3) activeTab = 0
     }
@@ -143,7 +148,7 @@ fun PakChoobRootApp() {
     val allowedLocations by dao.observeLocations(currentCompCode).collectAsState(initial = emptyList())
     val countLogs by dao.observeCountLogs(currentCompCode, activeSession.sessionNo).collectAsState(initial = emptyList())
 
-    // --- Excel Launchers ---
+    // --- Excel Export / Backup / Share Launchers ---
     val exportReconciliationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
@@ -169,7 +174,7 @@ fun PakChoobRootApp() {
                         }
                     }
                     uploadSummaryDialog = "خروجی اکسل آماده شد ✅" to
-                        "فایل تطبیق سند انبارگردانی «${activeSession.sessionNo}» شرکت «$currentCompCode» با حفظ صفرهای ابتدایی کد SAP و هایلایت رنگی ذخیره شد."
+                        "فایل تطبیق سند «${activeSession.sessionNo}» شرکت «$currentCompCode» (شامل شیت تطبیق رنگی، وضعیت کالا، یادداشت و شیت خلاصه Summary) با حفظ صفرهای ابتدایی کد SAP ذخیره شد."
                 } catch (e: Exception) {
                     uploadSummaryDialog = "خطا در ساخت خروجی اکسل" to (e.message ?: "خطای ناشناخته")
                 }
@@ -177,6 +182,78 @@ fun PakChoobRootApp() {
         }
     }
 
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val total = withContext(Dispatchers.IO) {
+                        val allLogs = dao.getAllCompanyCountLogsOnce(currentCompCode)
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            XlsxHelper.exportCompanyBackupWorkbook(out, currentCompCode, allLogs)
+                        }
+                        allLogs.size
+                    }
+                    uploadSummaryDialog = "بکاپ کامل ذخیره شد ✅" to "تعداد $total ردیف شمارش از تمام اسناد شرکت $currentCompCode در فایل اکسل ذخیره شد."
+                } catch (e: Exception) {
+                    uploadSummaryDialog = "خطا در ذخیره بکاپ" to (e.message ?: "خطای ناشناخته")
+                }
+            }
+        }
+    }
+
+    fun triggerShareReconciliation() {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val mSnap = dao.getMasterItemsOnce(currentCompCode)
+                    val sSnap = dao.getSessionStocksOnce(currentCompCode, activeSession.sessionNo)
+                    val lSnap = dao.getCountLogsOnce(currentCompCode, activeSession.sessionNo)
+                    ShareUtil.shareXlsxFile(
+                        context = context,
+                        fileName = "PakChoob_${currentCompCode}_${activeSession.sessionNo}.xlsx",
+                        subject = "گزارش انبارگردانی پاک چوب - شرکت $currentCompCode - سند ${activeSession.sessionNo}"
+                    ) { fos ->
+                        XlsxHelper.exportReconciliationWorkbook(
+                            output = fos,
+                            companyCode = currentCompCode,
+                            sessionNo = activeSession.sessionNo,
+                            sessionDate = activeSession.sessionDate,
+                            deviceMac = prefs.getEffectiveDeviceMac(),
+                            deviceUid = prefs.getDeviceUid(),
+                            masterItems = mSnap,
+                            sessionStocks = sSnap,
+                            logs = lSnap
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "خطا در اشتراک‌گذاری: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun triggerShareBackup() {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val allLogs = dao.getAllCompanyCountLogsOnce(currentCompCode)
+                    ShareUtil.shareXlsxFile(
+                        context = context,
+                        fileName = "PakChoob_FullBackup_${currentCompCode}.xlsx",
+                        subject = "بکاپ کامل انبارگردانی پاک چوب - شرکت $currentCompCode"
+                    ) { fos ->
+                        XlsxHelper.exportCompanyBackupWorkbook(fos, currentCompCode, allLogs)
+                    }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "خطا در ارسال بکاپ: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // --- Excel Import Launchers ---
     val importMasterLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -192,33 +269,23 @@ fun PakChoobRootApp() {
                                     dao.upsertCompany(CompanyEntity(code, "شرکت $code", true))
                                 }
                             }
-                            if (parsed.importedLocations.isNotEmpty()) {
-                                dao.upsertLocations(parsed.importedLocations)
-                            }
+                            if (parsed.importedLocations.isNotEmpty()) dao.upsertLocations(parsed.importedLocations)
                             if (parsed.importedItems.isNotEmpty()) {
                                 dao.upsertMasterItems(parsed.importedItems)
-                                parsed.detectedCompanies.forEach { c ->
-                                    XlsxHelper.refreshFlagsForCompany(dao, c)
-                                }
+                                parsed.detectedCompanies.forEach { c -> XlsxHelper.refreshFlagsForCompany(dao, c) }
                             }
                             parsed
                         }
                     }
                     if (summary != null) {
                         val msg = buildString {
-                            if (summary.warningMessage.isNotBlank()) {
-                                append("⚠️ ${summary.warningMessage}\n\n")
-                            }
+                            if (summary.warningMessage.isNotBlank()) append("⚠️ ${summary.warningMessage}\n\n")
                             append("• کل ردیف‌های خوانده‌شده: ${summary.totalRowsRead}\n")
                             append("• کالاهای وارد / بروزرسانی شده: ${summary.importedItems.size}\n")
-                            if (summary.importedLocations.isNotEmpty()) {
-                                append("• محل‌های قرارگیری واردشده: ${summary.importedLocations.size}\n")
-                            }
+                            if (summary.importedLocations.isNotEmpty()) append("• محل‌های قرارگیری واردشده: ${summary.importedLocations.size}\n")
                             append("• تداخل کد قدیم 🔴: ${summary.legacyConflictCount}\n")
                             append("• محل قرارگیری تعریف‌نشده ⚠️: ${summary.missingLocationCount}")
-                            if (summary.missingLocationCount > 0) {
-                                append("\n\nلطفاً محل‌های علامت‌دار را در تب «محل‌ها» تعریف کنید.")
-                            }
+                            if (summary.missingLocationCount > 0) append("\n\nلطفاً محل‌های علامت‌دار را در تب «محل‌ها» تعریف کنید.")
                         }
                         uploadSummaryDialog = "گزارش آپلود مستر کالا" to msg
                     }
@@ -266,26 +333,18 @@ fun PakChoobRootApp() {
                             }
                             if (parsed.alsoExtractedMasters.isNotEmpty()) {
                                 dao.upsertMasterItems(parsed.alsoExtractedMasters)
-                                parsed.detectedCompanies.forEach { c ->
-                                    XlsxHelper.refreshFlagsForCompany(dao, c)
-                                }
+                                parsed.detectedCompanies.forEach { c -> XlsxHelper.refreshFlagsForCompany(dao, c) }
                             }
-                            if (parsed.importedStocks.isNotEmpty()) {
-                                dao.upsertSessionStocks(parsed.importedStocks)
-                            }
+                            if (parsed.importedStocks.isNotEmpty()) dao.upsertSessionStocks(parsed.importedStocks)
                             parsed
                         }
                     }
                     if (summary != null) {
                         val msg = buildString {
-                            if (summary.warningMessage.isNotBlank()) {
-                                append("⚠️ ${summary.warningMessage}\n\n")
-                            }
+                            if (summary.warningMessage.isNotBlank()) append("⚠️ ${summary.warningMessage}\n\n")
                             append("• کل ردیف‌های خوانده‌شده: ${summary.totalRowsRead}\n")
                             append("• رکوردهای موجودی سند ثبت‌شده: ${summary.importedStocks.size}\n")
-                            if (summary.alsoExtractedMasters.isNotEmpty()) {
-                                append("• کالاهای مستر هم‌زمان بروزرسانی شد: ${summary.alsoExtractedMasters.size}\n")
-                            }
+                            if (summary.alsoExtractedMasters.isNotEmpty()) append("• کالاهای مستر هم‌زمان بروزرسانی شد: ${summary.alsoExtractedMasters.size}\n")
                             append("• کدهای SAP که هنوز در مستر کالا نیستند: ${summary.missingInMasterCount}\n")
                             append("• محل قرارگیری تعریف‌نشده ⚠️: ${summary.missingLocationCount}")
                         }
@@ -309,9 +368,7 @@ fun PakChoobRootApp() {
                             val parsed = XlsxHelper.parseLocationsWorkbook(input, currentCompCode)
                             if (parsed.importedLocations.isNotEmpty()) {
                                 dao.upsertLocations(parsed.importedLocations)
-                                parsed.detectedCompanies.forEach { c ->
-                                    XlsxHelper.refreshFlagsForCompany(dao, c)
-                                }
+                                parsed.detectedCompanies.forEach { c -> XlsxHelper.refreshFlagsForCompany(dao, c) }
                             }
                             parsed
                         }
@@ -367,7 +424,6 @@ fun PakChoobRootApp() {
         }
     }
 
-    // Main App Scaffold
     Scaffold(
         topBar = {
             TopAppBar(
@@ -376,13 +432,28 @@ fun PakChoobRootApp() {
                     titleContentColor = Color.White
                 ),
                 title = {
-                    Column {
-                        Text("انبارگردانی گروه صنعتی پاک چوب", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(
-                            text = "شرکت: $currentCompCode | سند: ${activeSession.sessionNo} (${if (activeSession.isActive) "فعال" else "بسته"}) | ${loggedInUser.fullName}",
-                            fontSize = 10.sp,
-                            color = Color(0xFFD8F3DC)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_pakchoob_logo),
+                                contentDescription = null,
+                                modifier = Modifier.height(22.dp)
+                            )
+                        }
+                        Column {
+                            Text("انبارگردانی پاک چوب", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(
+                                text = "شرکت: $currentCompCode | سند: ${activeSession.sessionNo} (${if (activeSession.isActive) "فعال" else "بسته"}) | ${loggedInUser.fullName}",
+                                fontSize = 10.sp,
+                                color = Color(0xFFD7F2EC)
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -411,7 +482,7 @@ fun PakChoobRootApp() {
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
                     icon = { Icon(Icons.Default.List, contentDescription = null) },
-                    label = { Text("گزارش و خروجی", fontSize = 11.sp) }
+                    label = { Text("گزارش", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = activeTab == 2,
@@ -419,7 +490,6 @@ fun PakChoobRootApp() {
                     icon = { Icon(Icons.Default.Storage, contentDescription = null) },
                     label = { Text("داده‌های پایه", fontSize = 11.sp) }
                 )
-                // Settings tab is strictly hidden for non-admin users!
                 if (loggedInUser.isAdmin) {
                     NavigationBarItem(
                         selected = activeTab == 3,
@@ -442,7 +512,9 @@ fun PakChoobRootApp() {
                     allowedLocations = allowedLocations,
                     countLogs = countLogs,
                     dao = dao,
-                    prefs = prefs
+                    prefs = prefs,
+                    preselectedSapCode = preselectedSapCode,
+                    onClearPreselected = { preselectedSapCode = null }
                 )
                 1 -> ReportScreen(
                     companyCode = currentCompCode,
@@ -456,10 +528,15 @@ fun PakChoobRootApp() {
                     onExportExcel = {
                         exportReconciliationLauncher.launch("PakChoob_${currentCompCode}_${activeSession.sessionNo}.xlsx")
                     },
+                    onShareExcel = { triggerShareReconciliation() },
                     onDeleteLog = { log ->
                         if (loggedInUser.isAdmin && activeSession.isActive) {
                             scope.launch(Dispatchers.IO) { dao.deleteCountLog(log) }
                         }
+                    },
+                    onJumpToCountItem = { sapCode ->
+                        preselectedSapCode = sapCode
+                        activeTab = 0
                     }
                 )
                 2 -> MasterDataScreen(
@@ -493,14 +570,17 @@ fun PakChoobRootApp() {
                         },
                         onSelectSession = { newSess ->
                             activeSessionId = newSess.id
-                        }
+                        },
+                        onSaveFullBackup = {
+                            exportBackupLauncher.launch("PakChoob_FullBackup_${currentCompCode}.xlsx")
+                        },
+                        onShareFullBackup = { triggerShareBackup() }
                     )
                 }
             }
         }
     }
 
-    // Persistent Upload/Export Summary Dialog (never disappears before user reads it!)
     if (uploadSummaryDialog != null) {
         val (title, body) = uploadSummaryDialog!!
         AlertDialog(
@@ -510,7 +590,7 @@ fun PakChoobRootApp() {
             confirmButton = {
                 Button(
                     onClick = { uploadSummaryDialog = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobGreen)
+                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
                 ) { Text("متوجه شدم") }
             }
         )

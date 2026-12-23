@@ -10,12 +10,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import ir.pakchoob.inventory.R
 
-val PakChoobGreen = Color(0xFF1B4332)
-val PakChoobGreenLight = Color(0xFF2D6A4F)
-val PakChoobTeal = Color(0xFF1D4E5F)
-val PakChoobWood = Color(0xFF7F4F24)
-val PakChoobCream = Color(0xFFF6F8FA)
-val PakChoobSand = Color(0xFFF2ECE1)
+// Exact Pak Choob Brand Identity (#469080 sampled directly from official PC logo)
+val PakChoobGreen = Color(0xFF2F6E61)      // Deep teal-green for crisp headers & strong contrast
+val PakChoobTeal = Color(0xFF469080)       // Official Pak Choob logo teal-green
+val PakChoobSoft = Color(0xFFE7F4F1)       // Soft mint-teal card surface tint
+val PakChoobWood = Color(0xFF7F4F24)       // Warm walnut wood secondary accent
+val PakChoobCream = Color(0xFFF6F8F7)      // Clean off-white app canvas
+val PakChoobSand = Color(0xFFF3EEE6)       // Warm sand neutral container
 
 val ConflictRed = Color(0xFFDC2626)
 val ConflictRedBg = Color(0xFFFEE2E2)
@@ -51,8 +52,9 @@ val PakChoobTypography = Typography(
 val PakChoobColorScheme = lightColorScheme(
     primary = PakChoobGreen,
     onPrimary = Color.White,
-    secondary = PakChoobWood,
+    secondary = PakChoobTeal,
     onSecondary = Color.White,
+    tertiary = PakChoobWood,
     background = PakChoobCream,
     surface = Color.White,
     surfaceVariant = PakChoobSand

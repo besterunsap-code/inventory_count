@@ -42,7 +42,9 @@ fun SettingsScreen(
     prefs: AppPrefs,
     dao: InventoryDao,
     onSelectCompany: (String) -> Unit,
-    onSelectSession: (InventorySessionEntity) -> Unit
+    onSelectSession: (InventorySessionEntity) -> Unit,
+    onSaveFullBackup: () -> Unit,
+    onShareFullBackup: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -51,7 +53,6 @@ fun SettingsScreen(
     val detectedMac = remember(macInput) { prefs.getEffectiveDeviceMac() }
     val deviceUid = remember { prefs.getDeviceUid() }
 
-    // Dialog states
     var showAddCompany by remember { mutableStateOf(false) }
     var editingCompany by remember { mutableStateOf<CompanyEntity?>(null) }
     var companyPendingDelete by remember { mutableStateOf<CompanyEntity?>(null) }
@@ -74,7 +75,7 @@ fun SettingsScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Companies Management (Add / Edit Description / Safe Delete)
+        // 1. Companies Management
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -87,7 +88,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) OkGreenBg else PakChoobSand)
+                            .background(if (selected) PakChoobSoft else PakChoobSand)
                             .clickable { onSelectCompany(comp.companyCode) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -95,7 +96,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${comp.companyCode} - ${comp.name}", fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
-                            if (selected) Text("شرکت فعال فعلی ✓", fontSize = 10.sp, color = OkGreen)
+                            if (selected) Text("شرکت فعال فعلی ✓", fontSize = 10.sp, color = PakChoobTeal)
                         }
                         Row {
                             IconButton(onClick = { editingCompany = comp }, modifier = Modifier.size(32.dp)) {
@@ -108,7 +109,7 @@ fun SettingsScreen(
                                             dao.countCompanyLinkedData(comp.companyCode)
                                         }
                                         if (linkedCount > 0) {
-                                            companyDeleteBlockedMsg = "امکان حذف شرکت «${comp.name} (${comp.companyCode})» وجود ندارد؛ چون $linkedCount رکورد داده (کالا، محل، سند یا شمارش) برای این شرکت در سیستم ثبت شده است."
+                                            companyDeleteBlockedMsg = "امکان حذف شرکت «${comp.name} (${comp.companyCode})» وجود ندارد؛ چون $linkedCount رکورد داده برای این شرکت در سیستم ثبت شده است."
                                         } else if (companies.size <= 1) {
                                             companyDeleteBlockedMsg = "حداقل یک شرکت باید در سیستم باقی بماند."
                                         } else {
@@ -126,7 +127,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Inventory Sessions Management (Active/Inactive toggle + Date + Session No)
+        // 2. Inventory Sessions Management
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -140,7 +141,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isCurrent) OkGreenBg else PakChoobSand)
+                            .background(if (isCurrent) PakChoobSoft else PakChoobSand)
                             .clickable { onSelectSession(sess) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -176,7 +177,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Users & Checkbox Permissions Management (Add / Edit / Delete)
+        // 3. Users & Checkbox Permissions
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -190,7 +191,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isMe) OkGreenBg else PakChoobSand)
+                            .background(if (isMe) PakChoobSoft else PakChoobSand)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -240,7 +241,34 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Admin Database Reset (Protected by PIN 09127699883)
+        // 5. V3 Full Company Backup Card
+        Card(colors = CardDefaults.cardColors(containerColor = PakChoobSoft), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("پشتیبان‌گیری یکجا از کل شمارش‌های شرکت ($activeCompanyCode)", fontWeight = FontWeight.Bold, color = PakChoobGreen, fontSize = 14.sp)
+                Text("تمامی ردیف‌های ثبت‌شده در تمام شماره‌های انبارگردانی این شرکت را یکجا ذخیره یا ارسال کنید.", fontSize = 11.sp, color = Color.DarkGray)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onSaveFullBackup,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = PakChoobGreen)
+                    ) {
+                        Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ذخیره بکاپ", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onShareFullBackup,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ارسال بکاپ", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // 6. Admin Reset
         Card(colors = CardDefaults.cardColors(containerColor = ConflictRedBg), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ریست داده‌های دیتابیس (فقط ادمین)", fontWeight = FontWeight.Bold, color = ConflictRed)
@@ -259,8 +287,6 @@ fun SettingsScreen(
     }
 
     // --- Dialogs ---
-
-    // Add Company Dialog
     if (showAddCompany) {
         var code by remember { mutableStateOf("") }
         var name by remember { mutableStateOf("") }
@@ -274,23 +300,25 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val cleanCode = XlsxHelper.normalizePersianDigits(code.trim()).uppercase(Locale.US)
-                    if (cleanCode.isBlank()) {
-                        Toast.makeText(context, "کد شرکت را وارد کنید", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    scope.launch(Dispatchers.IO) {
-                        dao.upsertCompany(CompanyEntity(cleanCode, name.trim().ifBlank { cleanCode }, true))
-                    }
-                    showAddCompany = false
-                }) { Text("ذخیره") }
+                Button(
+                    onClick = {
+                        val cleanCode = XlsxHelper.normalizePersianDigits(code.trim()).uppercase(Locale.US)
+                        if (cleanCode.isBlank()) {
+                            Toast.makeText(context, "کد شرکت را وارد کنید", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            dao.upsertCompany(CompanyEntity(cleanCode, name.trim().ifBlank { cleanCode }, true))
+                        }
+                        showAddCompany = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                ) { Text("ذخیره") }
             },
             dismissButton = { TextButton(onClick = { showAddCompany = false }) { Text("انصراف") } }
         )
     }
 
-    // Edit Company Description Dialog
     if (editingCompany != null) {
         val comp = editingCompany!!
         var name by remember(comp.companyCode) { mutableStateOf(comp.name) }
@@ -307,23 +335,23 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    if (name.isBlank()) {
-                        Toast.makeText(context, "شرح شرکت نمی‌تواند خالی باشد", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    scope.launch(Dispatchers.IO) {
-                        dao.upsertCompany(comp.copy(name = name.trim()))
-                    }
-                    Toast.makeText(context, "شرح شرکت بروزرسانی شد ✅", Toast.LENGTH_SHORT).show()
-                    editingCompany = null
-                }) { Text("ذخیره تغییرات") }
+                Button(
+                    onClick = {
+                        if (name.isBlank()) {
+                            Toast.makeText(context, "شرح شرکت نمی‌تواند خالی باشد", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        scope.launch(Dispatchers.IO) { dao.upsertCompany(comp.copy(name = name.trim())) }
+                        Toast.makeText(context, "شرح شرکت بروزرسانی شد ✅", Toast.LENGTH_SHORT).show()
+                        editingCompany = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                ) { Text("ذخیره تغییرات") }
             },
             dismissButton = { TextButton(onClick = { editingCompany = null }) { Text("انصراف") } }
         )
     }
 
-    // Company Delete Blocked Message
     if (companyDeleteBlockedMsg != null) {
         AlertDialog(
             onDismissRequest = { companyDeleteBlockedMsg = null },
@@ -333,20 +361,17 @@ fun SettingsScreen(
         )
     }
 
-    // Company Delete Confirmation Dialog
     if (companyPendingDelete != null) {
         val comp = companyPendingDelete!!
         AlertDialog(
             onDismissRequest = { companyPendingDelete = null },
             title = { Text("تأیید حذف شرکت", color = ConflictRed) },
-            text = { Text("هیچ داده‌ای برای شرکت «${comp.name} (${comp.companyCode})» در سیستم ثبت نشده است. آیا از حذف آن مطمئن هستید؟") },
+            text = { Text("هیچ داده‌ای برای شرکت «${comp.name} (${comp.companyCode})» ثبت نشده است. آیا از حذف آن مطمئن هستید؟") },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = ConflictRed),
                     onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            dao.deleteCompany(comp)
-                        }
+                        scope.launch(Dispatchers.IO) { dao.deleteCompany(comp) }
                         if (activeCompanyCode == comp.companyCode) {
                             companies.firstOrNull { it.companyCode != comp.companyCode }?.let { onSelectCompany(it.companyCode) }
                         }
@@ -359,7 +384,6 @@ fun SettingsScreen(
         )
     }
 
-    // Add / Edit Inventory Session Dialog
     if (showAddSession || editingSession != null) {
         val editTarget = editingSession
         var sNo by remember(editTarget) { mutableStateOf(editTarget?.sessionNo ?: "") }
@@ -368,20 +392,11 @@ fun SettingsScreen(
         var sActive by remember(editTarget) { mutableStateOf(editTarget?.isActive ?: true) }
 
         AlertDialog(
-            onDismissRequest = {
-                showAddSession = false
-                editingSession = null
-            },
+            onDismissRequest = { showAddSession = false; editingSession = null },
             title = { Text(if (editTarget == null) "تعریف شماره انبارگردانی جدید" else "ویرایش شماره انبارگردانی") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = sNo,
-                        onValueChange = { sNo = it },
-                        enabled = editTarget == null,
-                        label = { Text("شماره سند انبارگردانی") },
-                        singleLine = true
-                    )
+                    OutlinedTextField(value = sNo, onValueChange = { sNo = it }, enabled = editTarget == null, label = { Text("شماره سند انبارگردانی") }, singleLine = true)
                     OutlinedTextField(value = sDate, onValueChange = { sDate = it }, label = { Text("تاریخ انبارگردانی") }, singleLine = true)
                     OutlinedTextField(value = sTitle, onValueChange = { sTitle = it }, label = { Text("شرح (اختیاری)") }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -391,49 +406,46 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val cleanNo = XlsxHelper.normalizePersianDigits(sNo.trim())
-                    if (cleanNo.isBlank()) {
-                        Toast.makeText(context, "شماره انبارگردانی را وارد کنید", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    scope.launch(Dispatchers.IO) {
-                        if (editTarget == null) {
-                            dao.upsertSession(
-                                InventorySessionEntity(
-                                    companyCode = activeCompanyCode,
-                                    sessionNo = cleanNo,
-                                    sessionDate = sDate.trim().ifBlank { JalaliDateUtil.todayShamsi() },
+                Button(
+                    onClick = {
+                        val cleanNo = XlsxHelper.normalizePersianDigits(sNo.trim())
+                        if (cleanNo.isBlank()) {
+                            Toast.makeText(context, "شماره انبارگردانی را وارد کنید", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            if (editTarget == null) {
+                                dao.upsertSession(
+                                    InventorySessionEntity(
+                                        companyCode = activeCompanyCode,
+                                        sessionNo = cleanNo,
+                                        sessionDate = sDate.trim().ifBlank { JalaliDateUtil.todayShamsi() },
+                                        title = sTitle.trim(),
+                                        isActive = sActive
+                                    )
+                                )
+                            } else {
+                                val updated = editTarget.copy(
+                                    sessionDate = sDate.trim().ifBlank { editTarget.sessionDate },
                                     title = sTitle.trim(),
                                     isActive = sActive
                                 )
-                            )
-                        } else {
-                            val updated = editTarget.copy(
-                                sessionDate = sDate.trim().ifBlank { editTarget.sessionDate },
-                                title = sTitle.trim(),
-                                isActive = sActive
-                            )
-                            dao.updateSession(updated)
-                            if (updated.id == activeSession.id) {
-                                withContext(Dispatchers.Main) { onSelectSession(updated) }
+                                dao.updateSession(updated)
+                                if (updated.id == activeSession.id) {
+                                    withContext(Dispatchers.Main) { onSelectSession(updated) }
+                                }
                             }
                         }
-                    }
-                    showAddSession = false
-                    editingSession = null
-                }) { Text("ذخیره") }
+                        showAddSession = false
+                        editingSession = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                ) { Text("ذخیره") }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    showAddSession = false
-                    editingSession = null
-                }) { Text("انصراف") }
-            }
+            dismissButton = { TextButton(onClick = { showAddSession = false; editingSession = null }) { Text("انصراف") } }
         )
     }
 
-    // Add / Edit User Dialog (Checkboxes instead of RadioButtons + Username & Password!)
     if (showAddUser || editingUser != null) {
         val editTarget = editingUser
         var username by remember(editTarget) { mutableStateOf(editTarget?.username ?: "") }
@@ -446,30 +458,12 @@ fun SettingsScreen(
         var isAdmin by remember(editTarget) { mutableStateOf(editTarget?.isAdmin ?: false) }
 
         AlertDialog(
-            onDismissRequest = {
-                showAddUser = false
-                editingUser = null
-            },
+            onDismissRequest = { showAddUser = false; editingUser = null },
             title = { Text(if (editTarget == null) "تعریف کاربر جدید" else "ویرایش کاربر و دسترسی‌ها") },
             text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("نام کاربری (User)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = fullName,
-                        onValueChange = { fullName = it },
-                        label = { Text("نام و نام خانوادگی") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("نام کاربری (User)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("نام و نام خانوادگی") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
@@ -480,86 +474,75 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text("دسترسی‌های کاربر (انتخاب چندتایی):", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = PakChoobGreen)
-
                     PermissionCheckRow("ثبت تعداد شمارش", canCount) { canCount = it }
                     PermissionCheckRow("اصلاح محل قرارگیری", canEditLoc) { canEditLoc = it }
                     PermissionCheckRow("آپلود فایل اکسل", canImport) { canImport = it }
-                    PermissionCheckRow("دانلود خروجی اکسل", canExport) { canExport = it }
+                    PermissionCheckRow("دانلود و اشتراک‌گذاری اکسل", canExport) { canExport = it }
                     PermissionCheckRow("دسترسی ادمین (مشاهده تنظیمات)", isAdmin) { isAdmin = it }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val u = username.trim()
-                    val fn = fullName.trim().ifBlank { u }
-                    val rawPass = XlsxHelper.normalizePersianDigits(password.trim())
-
-                    if (u.isBlank()) {
-                        Toast.makeText(context, "نام کاربری الزامی است", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    if (editTarget == null && rawPass.isBlank()) {
-                        Toast.makeText(context, "برای کاربر جدید رمز عبور وارد کنید", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                if (editTarget == null) {
-                                    dao.insertUser(
-                                        UserEntity(
-                                            username = u,
-                                            fullName = fn,
-                                            passwordHash = AppPrefs.sha256(rawPass),
-                                            canCount = canCount,
-                                            canEditLocation = canEditLoc,
-                                            canImportExcel = canImport,
-                                            canExportExcel = canExport,
-                                            isAdmin = isAdmin
-                                        )
-                                    )
-                                } else {
-                                    // Prevent removing admin rights from the last remaining admin
-                                    val finalAdmin = if (editTarget.isAdmin && !isAdmin && dao.countAdmins() <= 1) {
-                                        true
-                                    } else {
-                                        isAdmin
-                                    }
-                                    val finalHash = if (rawPass.isNotBlank()) AppPrefs.sha256(rawPass) else editTarget.passwordHash
-                                    dao.updateUser(
-                                        editTarget.copy(
-                                            username = u,
-                                            fullName = fn,
-                                            passwordHash = finalHash,
-                                            canCount = canCount,
-                                            canEditLocation = canEditLoc,
-                                            canImportExcel = canImport,
-                                            canExportExcel = canExport,
-                                            isAdmin = finalAdmin
-                                        )
-                                    )
-                                }
-                            }
-                            Toast.makeText(context, "اطلاعات کاربر ذخیره شد ✅", Toast.LENGTH_SHORT).show()
-                            showAddUser = false
-                            editingUser = null
-                        } catch (_: Exception) {
-                            Toast.makeText(context, "نام کاربری تکراری است؛ نام دیگری انتخاب کنید", Toast.LENGTH_LONG).show()
+                Button(
+                    onClick = {
+                        val u = username.trim()
+                        val fn = fullName.trim().ifBlank { u }
+                        val rawPass = XlsxHelper.normalizePersianDigits(password.trim())
+                        if (u.isBlank()) {
+                            Toast.makeText(context, "نام کاربری الزامی است", Toast.LENGTH_SHORT).show()
+                            return@Button
                         }
-                    }
-                }) { Text("ذخیره") }
+                        if (editTarget == null && rawPass.isBlank()) {
+                            Toast.makeText(context, "برای کاربر جدید رمز عبور وارد کنید", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    if (editTarget == null) {
+                                        dao.insertUser(
+                                            UserEntity(
+                                                username = u,
+                                                fullName = fn,
+                                                passwordHash = AppPrefs.sha256(rawPass),
+                                                canCount = canCount,
+                                                canEditLocation = canEditLoc,
+                                                canImportExcel = canImport,
+                                                canExportExcel = canExport,
+                                                isAdmin = isAdmin
+                                            )
+                                        )
+                                    } else {
+                                        val finalAdmin = if (editTarget.isAdmin && !isAdmin && dao.countAdmins() <= 1) true else isAdmin
+                                        val finalHash = if (rawPass.isNotBlank()) AppPrefs.sha256(rawPass) else editTarget.passwordHash
+                                        dao.updateUser(
+                                            editTarget.copy(
+                                                username = u,
+                                                fullName = fn,
+                                                passwordHash = finalHash,
+                                                canCount = canCount,
+                                                canEditLocation = canEditLoc,
+                                                canImportExcel = canImport,
+                                                canExportExcel = canExport,
+                                                isAdmin = finalAdmin
+                                            )
+                                        )
+                                    }
+                                }
+                                Toast.makeText(context, "اطلاعات کاربر ذخیره شد ✅", Toast.LENGTH_SHORT).show()
+                                showAddUser = false
+                                editingUser = null
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "نام کاربری تکراری است", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                ) { Text("ذخیره") }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    showAddUser = false
-                    editingUser = null
-                }) { Text("انصراف") }
-            }
+            dismissButton = { TextButton(onClick = { showAddUser = false; editingUser = null }) { Text("انصراف") } }
         )
     }
 
-    // Delete User Confirmation Dialog
     if (userPendingDelete != null) {
         val target = userPendingDelete!!
         AlertDialog(
@@ -572,18 +555,17 @@ fun SettingsScreen(
                     onClick = {
                         scope.launch {
                             val blocked = withContext(Dispatchers.IO) {
-                                if (target.isAdmin && dao.countAdmins() <= 1) {
-                                    true
-                                } else {
+                                if (target.isAdmin && dao.countAdmins() <= 1) true
+                                else {
                                     dao.deleteUser(target)
                                     false
                                 }
                             }
-                            if (blocked) {
-                                Toast.makeText(context, "آخرین ادمین سیستم را نمی‌توان حذف کرد", Toast.LENGTH_LONG).show()
-                            } else {
-                                Toast.makeText(context, "کاربر حذف شد", Toast.LENGTH_SHORT).show()
-                            }
+                            Toast.makeText(
+                                context,
+                                if (blocked) "آخرین ادمین سیستم را نمی‌توان حذف کرد" else "کاربر حذف شد",
+                                Toast.LENGTH_LONG
+                            ).show()
                             userPendingDelete = null
                         }
                     }
@@ -593,10 +575,9 @@ fun SettingsScreen(
         )
     }
 
-    // Admin Reset Dialog (Protected by PIN 09127699883 SHA-256)
     if (showResetDialog) {
         var pin by remember { mutableStateOf("") }
-        var resetMode by remember { mutableIntStateOf(0) } // 0 = current session logs, 1 = all logs, 2 = full reset
+        var resetMode by remember { mutableIntStateOf(0) }
 
         AlertDialog(
             onDismissRequest = { showResetDialog = false },

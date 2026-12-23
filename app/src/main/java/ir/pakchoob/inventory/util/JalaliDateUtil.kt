@@ -23,6 +23,11 @@ object JalaliDateUtil {
         return String.format(Locale.US, "%s %02d:%02d:%02d", date, h, m, s)
     }
 
+    fun timeOnly(timestamp: String): String {
+        val parts = timestamp.trim().split(" ")
+        return if (parts.size >= 2) parts[1].take(5) else timestamp.takeLast(5)
+    }
+
     private fun gregorianToJalali(gyInput: Int, gm: Int, gd: Int): Triple<Int, Int, Int> {
         val gdm = intArrayOf(0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
         var gy = gyInput

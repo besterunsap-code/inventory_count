@@ -67,7 +67,7 @@ fun MasterDataScreen(
         TabRow(
             selectedTabIndex = innerTab,
             containerColor = Color.White,
-            contentColor = PakChoobGreen
+            contentColor = PakChoobTeal
         ) {
             Tab(selected = innerTab == 0, onClick = { innerTab = 0 }, text = { Text("مستر کالا (${masterItems.size})", fontSize = 11.sp) })
             Tab(selected = innerTab == 1, onClick = { innerTab = 1 }, text = { Text("سند (${sessionStocks.size})", fontSize = 11.sp) })
@@ -75,14 +75,13 @@ fun MasterDataScreen(
         }
 
         when (innerTab) {
-            // Sub-tab 1: Master Items (No Quantity - Reusable Master Data)
             0 -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onImportMaster,
                         enabled = canImport,
                         modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = PakChoobGreen)
+                        colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -103,12 +102,11 @@ fun MasterDataScreen(
                     Text("کاربر فعلی دسترسی آپلود فایل اکسل ندارد.", color = ConflictRed, fontSize = 12.sp)
                 }
 
-                // Quick Status Counters
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(PakChoobSand)
+                        .background(PakChoobSoft)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -145,9 +143,8 @@ fun MasterDataScreen(
                 }
             }
 
-            // Sub-tab 2: Session Stock (SAP Quantity Snapshot per Inventory Session - Blind Stock!)
             1 -> {
-                Card(colors = CardDefaults.cardColors(containerColor = PakChoobSand), modifier = Modifier.fillMaxWidth()) {
+                Card(colors = CardDefaults.cardColors(containerColor = PakChoobSoft), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "سند انبارگردانی فعال: ${activeSession.sessionNo} (${activeSession.sessionDate})",
@@ -168,7 +165,7 @@ fun MasterDataScreen(
                         onClick = onImportSessionStock,
                         enabled = canImport,
                         modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = PakChoobTeal)
+                        colors = ButtonDefaults.buttonColors(containerColor = PakChoobGreen)
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -203,12 +200,9 @@ fun MasterDataScreen(
                                         if (st.locationMissing) Text("⚠️ محل تعریف نشده", color = WarnAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
-                                if (master != null) {
-                                    Text(master.description, fontSize = 12.sp)
-                                }
-                                // Blind Stock: NEVER show expectedQty here!
+                                if (master != null) Text(master.description, fontSize = 12.sp)
                                 Text(
-                                    text = "واحد: ${st.uom} | انبار: ${st.warehouseCode.ifBlank { master?.warehouseCode ?: "-" }} | محل: ${st.binLocation.ifBlank { master?.defaultBinLocation ?: "-" }} | موجودی SAP: مخفی (ثبت‌شده)",
+                                    text = "واحد: ${st.uom} | انبار: ${st.warehouseCode.ifBlank { master?.warehouseCode ?: "-" }} | محل: ${st.binLocation.ifBlank { master?.defaultBinLocation ?: "-" }} | موجودی SAP: مخفی",
                                     fontSize = 11.sp,
                                     color = Color.DarkGray
                                 )
@@ -218,7 +212,6 @@ fun MasterDataScreen(
                 }
             }
 
-            // Sub-tab 3: Allowed Locations (RTL: Warehouse Code first on Right, then Location Code on Left)
             2 -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -243,7 +236,6 @@ fun MasterDataScreen(
                 }
 
                 if (isAdmin || canImport) {
-                    // RTL Order: First field (Right) = کد انبار, Second field (Left) = محل قرارگیری
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = newWarehouseCode,
@@ -283,17 +275,16 @@ fun MasterDataScreen(
                             newLocationCode = ""
                             Toast.makeText(context, "محل قرارگیری ذخیره و بررسی شد ✅", Toast.LENGTH_SHORT).show()
                         }) {
-                            Icon(Icons.Default.AddCircle, contentDescription = "افزودن", tint = PakChoobGreen, modifier = Modifier.size(32.dp))
+                            Icon(Icons.Default.AddCircle, contentDescription = "افزودن", tint = PakChoobTeal, modifier = Modifier.size(32.dp))
                         }
                     }
                 }
 
-                // Header Row RTL: کد انبار (right) -> محل قرارگیری (left)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(PakChoobSand)
+                        .background(PakChoobSoft)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
