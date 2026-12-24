@@ -207,8 +207,13 @@ class InventoryV41TestSuite {
     fun test12_multiTokenSearchCodeAndValuation() {
         val catalog = InventoryEngine.buildCountableItems(sampleMasters(), sampleSessionStocks())
         val res = InventoryEngine.searchCountableItems(catalog, "100 new")
-        assertEquals(3, res.size)
-        assertEquals("NEW", res.first().valuationType)
+        assertEquals(3, res.size) // 100 (NEW), 10000885 (NEW), 10000999 (NEW) all contain "100"
+        assertTrue(res.all { it.valuationType == "NEW" })
         assertEquals("100", res.first().sapNormalizedCode)
+
+        val brokenRes = InventoryEngine.searchCountableItems(catalog, "100 broken")
+        assertEquals(1, brokenRes.size)
+        assertEquals("BROKEN", brokenRes.first().valuationType)
+        assertEquals("100", brokenRes.first().sapNormalizedCode)
     }
 }

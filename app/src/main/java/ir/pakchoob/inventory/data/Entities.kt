@@ -5,8 +5,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 object AppVersionInfo {
-    const val VERSION_NAME = "4.1.0"
-    const val BUILD_NUMBER = 5
+    const val VERSION_NAME = "4.2.0"
+    const val BUILD_NUMBER = 6
     const val DEVELOPERS = "Seyed Ali Akbar Mirnia & AI Gemini"
     const val ORGANIZATION = "گروه صنعتی پاک چوب"
 }

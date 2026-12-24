@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -899,7 +900,7 @@ private fun CountEntryView(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Default.ArrowForward, contentDescription = "بازگشت", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "بازگشت", tint = Color.White)
                 }
                 Spacer(Modifier.width(4.dp))
                 Text("ثبت شمارش (نوبت ${previousCountTimes + 1})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)

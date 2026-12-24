@@ -579,13 +579,17 @@ fun SettingsScreen(
             containerColor = p.card,
             title = { Text("تأیید ریست داده‌ها", color = p.conflictRed) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = pin, onValueChange = { pin = it },
                         label = { Text("رمز ادمین") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
                     )
                     PermissionCheckRow("فقط شمارش‌های سند فعلی (${activeSession.sessionNo})", resetMode == 0) { if (it) resetMode = 0 }
                     PermissionCheckRow("کل شمارش‌های همه اسناد", resetMode == 1) { if (it) resetMode = 1 }

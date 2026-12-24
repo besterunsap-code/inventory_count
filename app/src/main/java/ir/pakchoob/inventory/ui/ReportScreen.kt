@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -157,7 +159,7 @@ fun ReportScreen(
                 modifier = Modifier.fillMaxWidth().height(42.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(Icons.Default.MergeType, contentDescription = null, tint = p.wood, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null, tint = p.wood, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("ادغام فایل‌های اکسل چند گوشی (تجمیع نهایی سند)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = p.wood)
             }
@@ -360,7 +362,10 @@ fun ReportScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "کالا: ${target.description}\nSAP: ${AppPrefs.stripLeadingZeros(target.sapMaterialCode)}${if (target.valuationType.isNotBlank()) " (${target.valuationType})" else ""} | تعداد: ${target.countedQty?.let { InventoryEngine.formatQty(it) } ?: "-"} ${target.uom}",
                         fontSize = 12.sp,
@@ -379,7 +384,7 @@ fun ReportScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
                     )
                     if (pinError.isNotBlank()) {
                         Text(

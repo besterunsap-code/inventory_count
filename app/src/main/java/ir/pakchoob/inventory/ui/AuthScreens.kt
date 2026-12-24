@@ -8,9 +8,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -115,154 +119,182 @@ fun LoginScreen(
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
 
-    Box(
+    fun attemptLogin() {
+        val u = username.trim()
+        val pass = XlsxHelper.normalizePersianDigits(password.trim())
+        if (u.isBlank() || pass.isBlank()) {
+            errorMsg = "لطفاً نام کاربری و رمز عبور را وارد کنید."
+            return
+        }
+        scope.launch {
+            val user = withContext(Dispatchers.IO) { dao.findUserByUsername(u) }
+            if (user != null && user.passwordHash == AppPrefs.sha256(pass)) {
+                onLoginSuccess(user)
+            } else {
+                errorMsg = "نام کاربری یا رمز عبور اشتباه است."
+            }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(p.canvas)
-            .padding(20.dp)
+            .imePadding()
     ) {
-        // Top-left/right utility bar on Login screen (Dark Mode + Version button)
-        Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        val minScreenHeight = maxHeight
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = minScreenHeight)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            TextButton(onClick = onShowAbout) {
-                Icon(Icons.Default.Info, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("نسخه ${AppVersionInfo.VERSION_NAME}", color = p.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            // Top utility bar (Dark Mode + Version button)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onShowAbout) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = p.primary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("نسخه ${AppVersionInfo.VERSION_NAME}", color = p.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                IconButton(onClick = onToggleDarkMode) {
+                    Icon(
+                        imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "تغییر تم",
+                        tint = p.primary
+                    )
+                }
             }
-            IconButton(onClick = onToggleDarkMode) {
-                Icon(
-                    imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                    contentDescription = "تغییر تم",
-                    tint = p.primary
-                )
-            }
-        }
 
-        Card(
-            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = p.card),
-            elevation = CardDefaults.cardElevation(4.dp)
-        ) {
-            Column(
+            Spacer(Modifier.height(10.dp))
+
+            // Full-size Login Card inside verticalScroll — NEVER shrinks when keyboard opens!
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(13.dp)
+                    .wrapContentHeight(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = p.card),
+                elevation = CardDefaults.cardElevation(4.dp)
             ) {
-                Box(
+                Column(
                     modifier = Modifier
-                        .size(84.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.White)
-                        .border(2.dp, p.border, RoundedCornerShape(20.dp)),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_pakchoob_logo),
-                        contentDescription = "لوگوی گروه صنعتی پاک چوب",
-                        modifier = Modifier.height(54.dp)
-                    )
-                }
-
-                Text(
-                    text = "اپلیکیشن انبارگردانی",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = p.primary
-                )
-                Text(
-                    text = AppVersionInfo.ORGANIZATION,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = p.wood,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "نسخه ${AppVersionInfo.VERSION_NAME} • آفلاین، چندشرکتی و SAP Batch/Valuation",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.textMuted,
-                    textAlign = TextAlign.Center
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = p.divider)
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it; errorMsg = "" },
-                    label = { Text("نام کاربری (User)") },
-                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = p.primary) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it; errorMsg = "" },
-                    label = { Text("رمز عبور (Password)") },
-                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = p.primary) },
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = null
-                            )
-                        }
-                    },
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (errorMsg.isNotBlank()) {
-                    Text(
-                        text = errorMsg,
-                        color = p.conflictRed,
-                        style = MaterialTheme.typography.bodySmall,
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.conflictRedBg)
-                            .padding(10.dp),
+                            .size(76.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White)
+                            .border(2.dp, p.border, RoundedCornerShape(18.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_pakchoob_logo),
+                            contentDescription = "لوگوی گروه صنعتی پاک چوب",
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "اپلیکیشن انبارگردانی",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = p.primary
+                    )
+                    Text(
+                        text = AppVersionInfo.ORGANIZATION,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.wood,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "نسخه ${AppVersionInfo.VERSION_NAME} • آفلاین، چندشرکتی و SAP Batch/Valuation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.textMuted,
                         textAlign = TextAlign.Center
                     )
-                }
 
-                Button(
-                    onClick = {
-                        val u = username.trim()
-                        val pass = XlsxHelper.normalizePersianDigits(password.trim())
-                        if (u.isBlank() || pass.isBlank()) {
-                            errorMsg = "لطفاً نام کاربری و رمز عبور را وارد کنید."
-                            return@Button
-                        }
-                        scope.launch {
-                            val user = withContext(Dispatchers.IO) { dao.findUserByUsername(u) }
-                            if (user != null && user.passwordHash == AppPrefs.sha256(pass)) {
-                                onLoginSuccess(user)
-                            } else {
-                                errorMsg = "نام کاربری یا رمز عبور اشتباه است."
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = p.divider)
+
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it; errorMsg = "" },
+                        label = { Text("نام کاربری (User)") },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = p.primary) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; errorMsg = "" },
+                        label = { Text("رمز عبور (Password)") },
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = p.primary) },
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null
+                                )
                             }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = p.primary)
-                ) {
-                    Text("ورود به سامانه", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
+                        },
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { attemptLogin() }),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                    )
 
-                Text(
-                    text = "نام کاربری پیش‌فرض مدیر: admin",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.textMuted
-                )
+                    if (errorMsg.isNotBlank()) {
+                        Text(
+                            text = errorMsg,
+                            color = p.conflictRed,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.conflictRedBg)
+                                .padding(10.dp),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Button(
+                        onClick = { attemptLogin() },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.primary)
+                    ) {
+                        Text("ورود به سامانه", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+
+                    Text(
+                        text = "نام کاربری پیش‌فرض مدیر: admin",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.textMuted
+                    )
+                }
             }
+
+            Spacer(Modifier.height(18.dp))
         }
     }
 }
@@ -315,7 +347,7 @@ fun SessionSelectorScreen(
                         Icon(Icons.Default.Info, contentDescription = "نسخه", tint = Color.White)
                     }
                     IconButton(onClick = onLogout) {
-                        Icon(Icons.Default.Logout, contentDescription = "خروج", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "خروج", tint = Color.White)
                     }
                 }
             )
@@ -446,7 +478,7 @@ fun SessionSelectorScreen(
                                     if (sess.title.isNotBlank()) Text(sess.title, fontSize = 12.sp, color = p.textMuted)
                                 }
                                 Icon(
-                                    imageVector = if (sess.isActive) Icons.Default.ArrowForward else Icons.Default.Download,
+                                    imageVector = if (sess.isActive) Icons.AutoMirrored.Filled.ArrowForward else Icons.Default.Download,
                                     contentDescription = null,
                                     tint = if (sess.isActive) p.primary else p.wood
                                 )
